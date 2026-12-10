@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Package,
+  Palette,
   Phone,
   Plus,
   RefreshCw,
@@ -28,6 +29,7 @@ import {
   CatalogGridSkeleton,
   TopProgressBar,
 } from '../../components/admin/MotionPrimitives.tsx';
+import { StoreThemePanel } from '../../components/admin/StoreThemePanel.tsx';
 import type { BannerConfig, Product } from '../../types.ts';
 import { fetchBannerFromSupabase, saveBannerToSupabase } from '../../services/banners.ts';
 import {
@@ -63,7 +65,7 @@ import {
 } from '../../services/supabase.ts';
 import { formatBRL } from '../../utils/format.ts';
 
-type SubTab = 'produtos' | 'whatsapp' | 'banner' | 'supabase';
+type SubTab = 'produtos' | 'tema' | 'whatsapp' | 'banner' | 'supabase';
 
 export function CatalogAdminView() {
   const { apiFetch } = useAuth();
@@ -683,6 +685,7 @@ export function CatalogAdminView() {
       <div className="flex items-center gap-1 p-1 bg-zinc-200/70 rounded-xl w-full sm:w-fit max-w-full overflow-x-auto scrollbar-none">
         {[
           { id: 'produtos' as SubTab, label: `Produtos (${products.length})`, icon: Package },
+          { id: 'tema' as SubTab, label: 'Tema da Vitrine', icon: Palette },
           { id: 'whatsapp' as SubTab, label: 'WhatsApp', icon: Phone },
           { id: 'banner' as SubTab, label: 'Banners', icon: ImageIcon },
           { id: 'supabase' as SubTab, label: 'Supabase (Vitrine)', icon: Database },
@@ -1203,6 +1206,13 @@ export function CatalogAdminView() {
             </div>
           )}
         </>
+      )}
+
+      {/* TAB 1b: TEMA SAZONAL DA VITRINE */}
+      {subTab === 'tema' && (
+        <div className="max-w-4xl">
+          <StoreThemePanel />
+        </div>
       )}
 
       {/* TAB 2: WHATSAPP */}

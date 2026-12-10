@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode, Suspense, lazy, useState } from 'react';
+import { Component, type ErrorInfo, type ReactNode, Suspense, lazy, useEffect, useState } from 'react';
 import {
   BarChart3,
   Boxes,
@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { ThemeMotifIcon } from '../../components/ThemeMotifIcon.tsx';
 import {
   AdminPageTransition,
   CatalogGridSkeleton,
@@ -27,6 +28,8 @@ import {
 } from '../../components/admin/MotionPrimitives.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTheme } from '../../context/ThemeContext.tsx';
+import { resolveApiUrl } from '../../lib/apiUrl.ts';
+import type { StoreThemeState } from '../../lib/storeTheme.ts';
 import { AdminLogin } from './AdminLogin.tsx';
 
 const DashboardView = lazy(() =>
@@ -128,7 +131,28 @@ export function AdminLayout({ onBackToCatalog }: AdminLayoutProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [ordersFilter, setOrdersFilter] = useState<string>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [storeThemeState, setStoreThemeState] = useState<StoreThemeState | null>(null);
   const reduced = useReducedMotion();
+
+  useEffect(() => {
+    let active = true;
+    fetch(resolveApiUrl('/api/public/theme'))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: StoreThemeState | null) => {
+        if (active && data) setStoreThemeState(data);
+      })
+      .catch(() => {});
+
+    const onThemeUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<StoreThemeState>).detail;
+      if (detail) setStoreThemeState(detail);
+    };
+    window.addEventListener('wh-store-theme-updated', onThemeUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('wh-store-theme-updated', onThemeUpdated);
+    };
+  }, []);
 
   if (loading) {
     return (
@@ -338,6 +362,17 @@ export function AdminLayout({ onBackToCatalog }: AdminLayoutProps) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {storeThemeState?.enabled && storeThemeState.theme && (
+              <button
+                type="button"
+                onClick={() => selectTab('settings')}
+                title={`Tema da vitrine ativo: ${storeThemeState.theme.themeTitle} (clique para gerenciar)`}
+                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100/70 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <ThemeMotifIcon motif={storeThemeState.theme.motif} className="w-3.5 h-3.5 shrink-0" />
+                <span className="max-w-[130px] truncate">{storeThemeState.theme.themeTitle}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleTheme}

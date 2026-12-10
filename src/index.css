@@ -299,4 +299,82 @@
   background: #fbbf24;
 }
 
+/* Storefront Seasonal / Custom Theme (subtle, contrast-safe via CSS variables) */
+.wh-themed-bar {
+  background-color: var(--wh-bar-bg, #000000);
+  color: var(--wh-bar-text, #ffffff);
+  border-color: color-mix(in srgb, var(--wh-bar-text, #ffffff) 14%, transparent);
+  transition: background-color 280ms ease, color 280ms ease;
+}
+
+.wh-themed-hero-overlay {
+  background: linear-gradient(
+    95deg,
+    color-mix(in srgb, var(--wh-hero-tint, #111111) 92%, #000000 8%) 0%,
+    color-mix(in srgb, var(--wh-hero-tint, #111111) 76%, #000000 24%) 55%,
+    color-mix(in srgb, var(--wh-hero-tint, #111111) 62%, #000000 38%) 100%
+  );
+  transition: background 280ms ease;
+}
+
+.wh-themed-hero-badge {
+  background-color: color-mix(in srgb, var(--wh-accent, #ffffff) 18%, rgba(255, 255, 255, 0.08));
+  border-color: color-mix(in srgb, var(--wh-accent, #ffffff) 48%, rgba(255, 255, 255, 0.25));
+}
+
+.wh-themed-soft-band {
+  background-color: var(--wh-soft-bg, #faf8f5);
+  border-bottom: 1px solid var(--wh-border-tint, #e5e7eb);
+  transition: background-color 280ms ease, border-color 280ms ease;
+}
+
+.wh-themed-accent-text {
+  color: var(--wh-accent, #9a7b4f);
+}
+
+.wh-themed-accent-dot {
+  background-color: var(--wh-accent, #9a7b4f);
+}
+
+.wh-themed-footer-top {
+  border-top: 2px solid color-mix(in srgb, var(--wh-accent, #52525b) 55%, #18181b 45%);
+}
+
+/* Admin Live Theme Preview card */
+.wh-theme-preview .wh-preview-bar {
+  background-color: var(--wh-preview-bar-bg, #1f2421);
+  color: var(--wh-preview-bar-text, #faf8f5);
+}
+
+.wh-theme-preview .wh-preview-hero {
+  background: linear-gradient(
+    110deg,
+    var(--wh-preview-hero-tint, #1f2421) 0%,
+    color-mix(in srgb, var(--wh-preview-hero-tint, #1f2421) 82%, #000000 18%) 100%
+  );
+}
+
+.wh-theme-preview .wh-preview-band {
+  background-color: var(--wh-preview-soft-bg, #faf8f5);
+  border-top: 1px solid var(--wh-preview-border-tint, #e5e7eb);
+}
+
+.wh-theme-preview .wh-preview-accent {
+  color: var(--wh-preview-accent, #9a7b4f);
+}
+
+.wh-theme-preview .wh-preview-swatch-bg {
+  background-color: var(--wh-preview-bar-bg, #1f2421);
+}
+
+.wh-theme-preview .wh-preview-swatch-accent {
+  background-color: var(--wh-preview-accent, #9a7b4f);
+}
+
+.wh-theme-preview .wh-preview-swatch-soft {
+  background-color: var(--wh-preview-soft-bg, #faf8f5);
+  border-color: var(--wh-preview-border-tint, #e5e7eb);
+}
+
+
 

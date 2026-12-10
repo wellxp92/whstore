@@ -1,5 +1,6 @@
 import React from 'react';
 import { Lock, Shield, HeartHandshake, Truck, RefreshCw } from 'lucide-react';
+import type { StoreThemeConfig } from '../lib/storeTheme.ts';
 import { SyncState } from '../types.ts';
 
 interface FooterProps {
@@ -7,6 +8,7 @@ interface FooterProps {
   syncState: SyncState;
   whatsappNumber: string;
   onTriggerSync?: () => void;
+  activeTheme?: StoreThemeConfig | null;
 }
 
 export const Footer: React.FC<FooterProps> = ({
@@ -14,6 +16,7 @@ export const Footer: React.FC<FooterProps> = ({
   syncState,
   whatsappNumber,
   onTriggerSync,
+  activeTheme,
 }) => {
   const currentYear = new Date().getFullYear();
   const cleanNumber = whatsappNumber.replace(/\D/g, '');
@@ -23,7 +26,11 @@ export const Footer: React.FC<FooterProps> = ({
   const whatsappHref = `https://wa.me/${cleanNumber}?text=${message}`;
 
   return (
-    <footer className="bg-black text-neutral-300 border-t border-neutral-900">
+    <footer
+      className={`bg-black text-neutral-300 ${
+        activeTheme ? 'wh-themed-footer-top' : 'border-t border-neutral-900'
+      }`}
+    >
       {/* Trust Badges in Minimal Monochrome */}
       <div className="border-b border-neutral-900 py-8">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -91,7 +98,7 @@ export const Footer: React.FC<FooterProps> = ({
                 WH STORE
               </span>
               <p className="text-[10px] text-neutral-400 uppercase tracking-widest">
-                Joias &amp; Acessórios
+                Joias &amp; Acessórios{activeTheme ? ` · ${activeTheme.themeTitle}` : ''}
               </p>
             </div>
           </div>

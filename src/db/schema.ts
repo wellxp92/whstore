@@ -180,6 +180,9 @@ export const storeSettings = pgTable('store_settings', {
     .notNull()
     .default('["wellysondasilva92@gmail.com","whstore081@gmail.com"]'),
   ownerEmail: text('owner_email').notNull().default('wellysondasilva92@gmail.com'),
+  themeEnabled: boolean('theme_enabled').notNull().default(false),
+  themePrompt: text('theme_prompt').notNull().default(''),
+  themeConfigJson: text('theme_config_json').notNull().default(''),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 

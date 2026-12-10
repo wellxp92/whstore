@@ -16,6 +16,7 @@ import {
   SettingsSkeleton,
   TopProgressBar,
 } from '../../components/admin/MotionPrimitives.tsx';
+import { StoreThemePanel } from '../../components/admin/StoreThemePanel.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { registerDeviceBiometricCredential } from '../../lib/deviceIdentity.ts';
 import type {
@@ -497,6 +498,11 @@ export function SettingsView() {
                 </span>
               </button>
             </div>
+          </FadeInItem>
+
+          {/* 3b. Tema Sazonal da Vitrine */}
+          <FadeInItem delay={0.12}>
+            <StoreThemePanel />
           </FadeInItem>
 
           {/* 4. Integração WhatsApp & Vitrine */}

@@ -1,14 +1,18 @@
 import React from 'react';
 import { ArrowDown } from 'lucide-react';
+import type { StoreThemeConfig } from '../lib/storeTheme.ts';
 import { BannerConfig } from '../types.ts';
 import { FALLBACK_BANNER_IMAGE } from '../services/storage.ts';
+import { HeroThemeScene } from './ThemeDecorations.tsx';
+import { ThemeMotifIcon } from './ThemeMotifIcon.tsx';
 
 interface HeroBannerProps {
   banner: BannerConfig;
   onExploreClick: () => void;
+  activeTheme?: StoreThemeConfig | null;
 }
 
-export const HeroBanner: React.FC<HeroBannerProps> = ({ banner, onExploreClick }) => {
+export const HeroBanner: React.FC<HeroBannerProps> = ({ banner, onExploreClick, activeTheme }) => {
   const bannerImageSrc =
     banner?.image && banner.image.trim() ? banner.image : FALLBACK_BANNER_IMAGE;
 
@@ -25,15 +29,31 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ banner, onExploreClick }
             (e.target as HTMLImageElement).src = FALLBACK_BANNER_IMAGE;
           }}
         />
-        <div className="absolute inset-0 bg-linear-to-r from-black/90 via-black/75 to-black/60" />
+        <div
+          className={`absolute inset-0 ${
+            activeTheme
+              ? 'wh-themed-hero-overlay'
+              : 'bg-linear-to-r from-black/90 via-black/75 to-black/60'
+          }`}
+        />
       </div>
+
+      {/* Layered seasonal decorative illustration scene (trees, gifts, ornaments) */}
+      {activeTheme && <HeroThemeScene theme={activeTheme} />}
 
       {/* Compact Content Container */}
       <div className="relative z-10 max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-10 md:py-12">
         <div className="max-w-xl">
-          {/* Subtitle Pill in Pure Monochrome */}
-          <div className="inline-flex items-center px-2 py-0.5 sm:px-2.5 rounded-full bg-white/10 border border-white/20 text-white text-[9px] sm:text-xs font-semibold tracking-widest uppercase mb-1.5 sm:mb-2.5 backdrop-blur-xs">
-            <span>{banner.subtitle || 'Coleção Exclusiva'}</span>
+          {/* Subtitle Badge */}
+          <div
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 sm:px-3 rounded-full border text-white text-[9px] sm:text-xs font-semibold tracking-widest uppercase mb-1.5 sm:mb-2.5 backdrop-blur-xs ${
+              activeTheme ? 'wh-themed-hero-badge' : 'bg-white/10 border-white/20'
+            }`}
+          >
+            {activeTheme && (
+              <ThemeMotifIcon motif={activeTheme.motif} className="w-3 h-3 opacity-90 shrink-0" />
+            )}
+            <span>{activeTheme?.badgeText || banner.subtitle || 'Coleção Exclusiva'}</span>
           </div>
 
           {/* Title */}

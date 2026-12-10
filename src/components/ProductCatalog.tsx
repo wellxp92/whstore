@@ -19,7 +19,10 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { Product } from '../types.ts';
+import type { StoreThemeConfig } from '../lib/storeTheme.ts';
 import { ProductCard } from './ProductCard.tsx';
+import { CatalogThemeAccent } from './ThemeDecorations.tsx';
+import { ThemeMotifIcon } from './ThemeMotifIcon.tsx';
 import { FALLBACK_PRODUCT_IMAGE, formatCurrency } from '../services/storage.ts';
 import {
   buildProductShareUrl,
@@ -33,7 +36,10 @@ const DEFAULT_PAGE_DESCRIPTION =
   'Catálogo online e vitrine virtual sofisticada de joias, relógios e acessórios da WH Store com pedidos via WhatsApp.';
 const DEFAULT_STORE_LOGO = '/assets/aistudio/5107554909632009650_8997856a.jpg';
 
-function updateDocumentProductMeta(product: Product | null): void {
+function updateDocumentProductMeta(
+  product: Product | null,
+  activeTheme?: StoreThemeConfig | null
+): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
   const setMeta = (selector: string, content: string) => {
     const el = document.querySelector<HTMLMetaElement>(selector);
@@ -41,17 +47,23 @@ function updateDocumentProductMeta(product: Product | null): void {
   };
 
   if (!product) {
-    document.title = DEFAULT_PAGE_TITLE;
-    setMeta('meta[name="description"]', DEFAULT_PAGE_DESCRIPTION);
-    setMeta('meta[property="og:title"]', DEFAULT_PAGE_TITLE);
-    setMeta('meta[property="og:description"]', DEFAULT_PAGE_DESCRIPTION);
+    const baseTitle = activeTheme ? `WH STORE · ${activeTheme.themeTitle}` : DEFAULT_PAGE_TITLE;
+    const baseDesc = activeTheme
+      ? `${activeTheme.greetingTitle} — ${activeTheme.greetingSubtitle}`
+      : DEFAULT_PAGE_DESCRIPTION;
+    document.title = baseTitle;
+    setMeta('meta[name="description"]', baseDesc);
+    setMeta('meta[property="og:title"]', baseTitle);
+    setMeta('meta[property="og:description"]', baseDesc);
     setMeta('meta[property="og:image"]', DEFAULT_STORE_LOGO);
     setMeta('meta[name="twitter:image"]', DEFAULT_STORE_LOGO);
     return;
   }
 
   const priceText = product.price > 0 ? formatCurrency(product.price) : 'Valor a definir';
-  const title = `${product.name} (${priceText}) | WH Store`;
+  const title = activeTheme
+    ? `${activeTheme.badgeText} · ${product.name} (${priceText}) | WH Store`
+    : `${product.name} (${priceText}) | WH Store`;
   const description =
     product.description?.trim() ||
     `${product.name} em ${product.category} (${priceText}) na WH Store Joias & Acessórios.`;
@@ -73,6 +85,7 @@ interface ProductCatalogProps {
   onToggleFavorite: (productId: string) => void;
   showOnlyFavorites?: boolean;
   onClearFavoritesFilter?: () => void;
+  activeTheme?: StoreThemeConfig | null;
 }
 
 export const isConjuntoProduct = (product?: Product | null): boolean => {
@@ -95,6 +108,7 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
   onToggleFavorite,
   showOnlyFavorites = false,
   onClearFavoritesFilter,
+  activeTheme = null,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('Todos');
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -126,7 +140,7 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
   const handleCloseQuickView = useCallback(() => {
     setQuickViewProduct(null);
     handledDeepLinkRef.current = null;
-    updateDocumentProductMeta(null);
+    updateDocumentProductMeta(null, activeTheme);
 
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
@@ -144,7 +158,11 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
       }
       window.history.replaceState({}, '', url.pathname + (url.search ? url.search : ''));
     }
-  }, []);
+  }, [activeTheme]);
+
+  useEffect(() => {
+    updateDocumentProductMeta(quickViewProduct, activeTheme);
+  }, [activeTheme, quickViewProduct]);
 
   useEffect(() => {
     if (!quickViewProduct) return;
@@ -182,7 +200,7 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
         setSelectedPhotoIndex(0);
         setActiveMediaTab('image');
         setImageFit(isConjunto ? 'contain' : 'cover');
-        updateDocumentProductMeta(found);
+        updateDocumentProductMeta(found, activeTheme);
 
         const canonicalPath = buildProductSlugPath(found, productList);
         if (window.location.pathname !== canonicalPath || window.location.search) {
@@ -204,7 +222,7 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
         // Ignore invalid deep-link URL
       }
     },
-    [onClearFavoritesFilter]
+    [onClearFavoritesFilter, activeTheme]
   );
 
   useEffect(() => {
@@ -222,14 +240,14 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
       );
       if (!target) {
         setQuickViewProduct(null);
-        updateDocumentProductMeta(null);
+        updateDocumentProductMeta(null, activeTheme);
         return;
       }
       applyProductDeepLink(products);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [products, applyProductDeepLink]);
+  }, [products, applyProductDeepLink, activeTheme]);
 
   useEffect(() => {
     if (!quickViewProduct) return;
@@ -381,8 +399,11 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
         ? buildProductShareUrl(window.location.origin, product, products)
         : '';
     const priceLabel = product.price > 0 ? formatCurrency(product.price) : 'Valor a definir';
-    const shareTitle = `${product.name} | WH Store`;
-    const shareText = `${product.name} — ${priceLabel} na WH Store Joias & Acessórios. Confira fotos e detalhes da peça:`;
+    const themePrefix = activeTheme ? `${activeTheme.badgeText} · ` : '';
+    const shareTitle = `${themePrefix}${product.name} | WH Store`;
+    const shareText = activeTheme
+      ? `${activeTheme.badgeText} na WH Store! ${product.name} — ${priceLabel}. ${activeTheme.greetingTitle}. Confira fotos e detalhes:`
+      : `${product.name} — ${priceLabel} na WH Store Joias & Acessórios. Confira fotos e detalhes da peça:`;
 
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
@@ -429,7 +450,7 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
     setSelectedPhotoIndex(0);
     setActiveMediaTab('image');
     setImageFit(isConjunto ? 'contain' : 'cover');
-    updateDocumentProductMeta(product);
+    updateDocumentProductMeta(product, activeTheme);
 
     if (typeof window !== 'undefined') {
       const canonicalPath = buildProductSlugPath(product, products);
@@ -474,9 +495,16 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
           </h2>
         </div>
 
-        <div className="text-[10px] sm:text-xs font-medium text-neutral-600 bg-neutral-100 px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full shrink-0 border border-neutral-200">
-          <span className="font-bold text-black">{filteredProducts.length}</span>{' '}
-          {filteredProducts.length === 1 ? 'peça' : 'peças'}
+        <div className="flex items-center gap-2 shrink-0">
+          {activeTheme && !showOnlyFavorites && (
+            <div className="hidden sm:block">
+              <CatalogThemeAccent theme={activeTheme} />
+            </div>
+          )}
+          <div className="text-[10px] sm:text-xs font-medium text-neutral-600 bg-neutral-100 px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full shrink-0 border border-neutral-200">
+            <span className="font-bold text-black">{filteredProducts.length}</span>{' '}
+            {filteredProducts.length === 1 ? 'peça' : 'peças'}
+          </div>
         </div>
       </div>
 
@@ -834,6 +862,27 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
               {/* Product Info */}
               <div className="p-4 sm:p-6 flex flex-col justify-between">
                 <div>
+                  {activeTheme && (
+                    <div className="mb-3 px-3 py-2 rounded-xl wh-themed-soft-band flex items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-neutral-900 min-w-0">
+                        <span className="inline-flex items-center gap-1 wh-themed-accent-text shrink-0">
+                          <ThemeMotifIcon
+                            motif={activeTheme.decorations?.[0] || activeTheme.motif}
+                            className="w-3.5 h-3.5"
+                          />
+                          <ThemeMotifIcon
+                            motif={activeTheme.decorations?.[1] || 'gift'}
+                            className="w-3.5 h-3.5"
+                          />
+                        </span>
+                        <span className="truncate">{activeTheme.badgeText}</span>
+                      </div>
+                      <span className="text-[10px] text-neutral-600 truncate hidden sm:inline">
+                        {activeTheme.themeTitle}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between mb-1">
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] font-semibold tracking-wider uppercase text-neutral-500">

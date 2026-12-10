@@ -1,3 +1,5 @@
+import type { StoreThemeConfig } from '../lib/storeTheme.ts';
+
 export type ProductCategory = 'Prata 925' | 'Banho Ouro 18k' | 'Relógios';
 
 export type OrderStatus =
@@ -219,6 +221,9 @@ export interface StoreSettingsRecord {
   storeName: string;
   bankBalance?: number;
   cashBalance?: number;
+  themeEnabled?: boolean;
+  themePrompt?: string;
+  themeConfig?: StoreThemeConfig | null;
 }
 
 export interface AdminUserRecord {

@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as dotenv from 'dotenv';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
@@ -60,6 +61,15 @@ import {
   isDecemberPromotionActive,
 } from './src/lib/christmasGift.ts';
 import {
+  computeOrderItemStockDeltas,
+  resolveOrderItemStockDeduction,
+} from './src/lib/orderStock.ts';
+import {
+  type StoreThemeConfig,
+  normalizeStoreThemeConfig,
+  parseStoredThemeConfig,
+} from './src/lib/storeTheme.ts';
+import {
   checkAuthRateLimit,
   hashPassword,
   parseAuthorizedEmails,
@@ -104,7 +114,11 @@ function isAllowedStorefrontOrigin(origin: string): boolean {
   if (configuredCorsOrigins.has('*') || configuredCorsOrigins.has(origin)) {
     return true;
   }
-  return /^https:\/\/[a-z0-9-]+--whstore\.netlify\.app$/i.test(origin);
+  return (
+    /^https:\/\/[a-z0-9-]+--whstore\.netlify\.app$/i.test(origin) ||
+    /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin) ||
+    /^https:\/\/[a-z0-9-]+\.ai\.studio$/i.test(origin)
+  );
 }
 
 app.use((req, res, next) => {
@@ -562,6 +576,7 @@ app.get('/api/public/catalog', async (_req, res) => {
       storeName: 'WH Store',
     };
 
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.json({
       products: activeProducts.map((p) => ({
         id: p.id,
@@ -576,11 +591,44 @@ app.get('/api/public/catalog', async (_req, res) => {
       settings: {
         storeName: settings.storeName,
         whatsappNumber: settings.whatsappNumber,
+        themeEnabled: Boolean((settings as typeof storeSettings.$inferSelect).themeEnabled),
+        themePrompt: (settings as typeof storeSettings.$inferSelect).themePrompt || '',
+        themeConfig: (settings as typeof storeSettings.$inferSelect).themeEnabled
+          ? parseStoredThemeConfig(
+              (settings as typeof storeSettings.$inferSelect).themeConfigJson,
+              (settings as typeof storeSettings.$inferSelect).themePrompt
+            )
+          : null,
       },
     });
   } catch (error) {
     console.error('Failed to load public catalog:', error);
     res.status(500).json({ error: 'Não foi possível carregar o catálogo da loja.' });
+  }
+});
+
+app.get('/api/public/theme', async (_req, res) => {
+  try {
+    await ensureInitialCatalogSeed();
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    const rows = await db.select().from(storeSettings).limit(1);
+    const s = rows[0];
+    if (!s || !s.themeEnabled) {
+      return res.json({
+        enabled: false,
+        prompt: s?.themePrompt || '',
+        theme: null,
+      });
+    }
+    const theme = parseStoredThemeConfig(s.themeConfigJson, s.themePrompt);
+    return res.json({
+      enabled: Boolean(theme),
+      prompt: s.themePrompt || '',
+      theme,
+    });
+  } catch (error) {
+    console.error('Failed to load public theme:', error);
+    res.status(500).json({ error: 'Não foi possível carregar o tema da vitrine.' });
   }
 });
 
@@ -1375,22 +1423,145 @@ app.patch('/api/admin/users/:id', requireAuth, requireRole(['admin']), async (re
   }
 });
 
+async function generateStoreThemeWithGemini(promptText: string): Promise<StoreThemeConfig> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('MISSING_GEMINI_API_KEY');
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: { 'User-Agent': 'aistudio-build' },
+    },
+  });
+
+  const allowedMotifEnum = [
+    'sparkles',
+    'pine',
+    'gift',
+    'ornament',
+    'snowflake',
+    'heart',
+    'flower',
+    'sun',
+    'leaf',
+    'diamond',
+    'ribbon',
+    'moon',
+    'star',
+  ];
+
+  const baseConfig = {
+    systemInstruction:
+      'Você é um diretor de arte especializado em joalherias minimalistas de luxo. Traduza o tema pedido em português em uma paleta discreta, acolhedora e sofisticada (NUNCA escandalosa, NUNCA neon, NUNCA saturada demais). Regras obrigatórias: 1) announcementBg e heroTintHex devem ser cores escuras profundas e elegantes (ex: verde pinho escuro #183029, vinho escuro #3B1820, azul noite #162235, grafite #1C1B1A) para texto branco legível; 2) accentHex deve ser um tom refinado e sóbrio (ex: dourado champanhe #9A7B4F, rosé queimado #9E5A68, verde sálvia #3D6B59); 3) accentSoftBg deve ser um fundo claríssimo quase branco (ex: #FAF7F2, #FDF7F8, #F5F8F6); 4) textos curtos, calorosos e naturais em português do Brasil; 5) motif deve ser exatamente um dos valores do enum; 6) decorations deve conter de 2 a 4 ícones visuais harmoniosos do enum (ex: para Natal use ["pine", "gift", "ornament", "snowflake"]).',
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        themeTitle: { type: Type.STRING, description: 'Nome curto do tema (máx 4 palavras).' },
+        badgeText: { type: Type.STRING, description: 'Etiqueta elegante do destaque no banner (máx 4 palavras).' },
+        announcementText: {
+          type: Type.STRING,
+          description: 'Frase curta acolhedora na barra superior junto ao frete grátis (máx 90 caracteres).',
+        },
+        greetingTitle: {
+          type: Type.STRING,
+          description: 'Título curto de boas-vindas do tema (máx 45 caracteres).',
+        },
+        greetingSubtitle: {
+          type: Type.STRING,
+          description: 'Subtítulo receptivo para clientes da loja (máx 115 caracteres).',
+        },
+        announcementBg: { type: Type.STRING, description: 'Cor hexadecimal escura e elegante (#RRGGBB) para a barra superior.' },
+        heroTintHex: { type: Type.STRING, description: 'Cor hexadecimal escura e suave (#RRGGBB) para o véu do banner.' },
+        accentHex: { type: Type.STRING, description: 'Cor de destaque refinada (#RRGGBB), sem neon.' },
+        accentSoftBg: { type: Type.STRING, description: 'Cor hexadecimal muito clara e suave (#RRGGBB) para faixa receptiva.' },
+        motif: {
+          type: Type.STRING,
+          enum: allowedMotifEnum,
+          description: 'Ícone principal exato da lista.',
+        },
+        decorations: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING, enum: allowedMotifEnum },
+          description: 'De 2 a 4 elementos decorativos da lista (ex: ["pine", "gift", "ornament", "snowflake"]).',
+        },
+      },
+      required: [
+        'themeTitle',
+        'badgeText',
+        'announcementText',
+        'greetingTitle',
+        'greetingSubtitle',
+        'announcementBg',
+        'heroTintHex',
+        'accentHex',
+        'accentSoftBg',
+        'motif',
+        'decorations',
+      ],
+    },
+  };
+
+  const promptContents = `Crie uma identidade temática sutil, elegante e receptiva para a vitrine da joalheria WH Store (Prata 925, Ouro 18k e Relógios) baseada nesta solicitação do lojista:\n"${promptText}"`;
+
+  const attempts: Array<{ model: string; useThinking: boolean }> = [
+    { model: 'gemini-4-hydrogen', useThinking: true },
+    { model: 'gemini-3.5-flash-lite', useThinking: false },
+  ];
+
+  let lastError: unknown = null;
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    try {
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents: promptContents,
+        config: {
+          ...baseConfig,
+          ...(attempt.useThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+        },
+      });
+      const rawText = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawText) as Partial<StoreThemeConfig>;
+      return normalizeStoreThemeConfig(parsed, promptText);
+    } catch (err) {
+      lastError = err;
+      const status = (err as { status?: number })?.status;
+      if ((status === 503 || status === 429) && i < attempts.length - 1) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      if (i === attempts.length - 1) {
+        throw err;
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('GEMINI_THEME_FAILED');
+}
+
+function serializeStoreSettings(s: typeof storeSettings.$inferSelect) {
+  return {
+    id: s.id,
+    whatsappNumber: s.whatsappNumber,
+    storeName: s.storeName,
+    bankBalance: toNum(s.bankBalance),
+    cashBalance: toNum(s.cashBalance),
+    themeEnabled: Boolean(s.themeEnabled),
+    themePrompt: s.themePrompt || '',
+    themeConfig: parseStoredThemeConfig(s.themeConfigJson, s.themePrompt),
+    updatedAt: s.updatedAt,
+  };
+}
+
 app.get('/api/admin/settings', requireAuth, async (_req, res) => {
   try {
     await ensureInitialCatalogSeed();
     const rows = await db.select().from(storeSettings).limit(1);
     const s = rows[0];
     res.json({
-      settings: s
-        ? {
-            id: s.id,
-            whatsappNumber: s.whatsappNumber,
-            storeName: s.storeName,
-            bankBalance: toNum(s.bankBalance),
-            cashBalance: toNum(s.cashBalance),
-            updatedAt: s.updatedAt,
-          }
-        : null,
+      settings: s ? serializeStoreSettings(s) : null,
     });
   } catch (error) {
     console.error('Failed to fetch store settings:', error);
@@ -1400,12 +1571,16 @@ app.get('/api/admin/settings', requireAuth, async (_req, res) => {
 
 app.patch('/api/admin/settings', requireAuth, requireRole(['admin', 'gerente']), async (req, res) => {
   try {
-    const { whatsappNumber, storeName, bankBalance, cashBalance } = req.body as {
-      whatsappNumber?: string;
-      storeName?: string;
-      bankBalance?: number;
-      cashBalance?: number;
-    };
+    await ensureInitialCatalogSeed();
+    const { whatsappNumber, storeName, bankBalance, cashBalance, themeEnabled, themePrompt } =
+      req.body as {
+        whatsappNumber?: string;
+        storeName?: string;
+        bankBalance?: number;
+        cashBalance?: number;
+        themeEnabled?: boolean;
+        themePrompt?: string;
+      };
     const rows = await db.select().from(storeSettings).limit(1);
     const existing = rows[0];
     const hasBankBalance = bankBalance !== undefined && Number.isFinite(Number(bankBalance));
@@ -1421,18 +1596,11 @@ app.patch('/api/admin/settings', requireAuth, requireRole(['admin', 'gerente']),
           storeName: (storeName || 'WH Store').trim(),
           bankBalance: safeBankBalance ?? '0.00',
           cashBalance: safeCashBalance ?? '0.00',
+          themeEnabled: Boolean(themeEnabled),
+          themePrompt: (themePrompt || '').trim(),
         })
         .returning();
-      return res.json({
-        settings: {
-          id: created.id,
-          whatsappNumber: created.whatsappNumber,
-          storeName: created.storeName,
-          bankBalance: toNum(created.bankBalance),
-          cashBalance: toNum(created.cashBalance),
-          updatedAt: created.updatedAt,
-        },
-      });
+      return res.json({ settings: serializeStoreSettings(created) });
     }
 
     const [updated] = await db
@@ -1442,25 +1610,116 @@ app.patch('/api/admin/settings', requireAuth, requireRole(['admin', 'gerente']),
         ...(storeName ? { storeName: storeName.trim() } : {}),
         ...(safeBankBalance !== undefined ? { bankBalance: safeBankBalance } : {}),
         ...(safeCashBalance !== undefined ? { cashBalance: safeCashBalance } : {}),
+        ...(themeEnabled !== undefined ? { themeEnabled: Boolean(themeEnabled) } : {}),
+        ...(themePrompt !== undefined ? { themePrompt: themePrompt.trim() } : {}),
         updatedAt: new Date(),
       })
       .where(eq(storeSettings.id, existing.id))
       .returning();
-    res.json({
-      settings: {
-        id: updated.id,
-        whatsappNumber: updated.whatsappNumber,
-        storeName: updated.storeName,
-        bankBalance: toNum(updated.bankBalance),
-        cashBalance: toNum(updated.cashBalance),
-        updatedAt: updated.updatedAt,
-      },
-    });
+    res.json({ settings: serializeStoreSettings(updated) });
   } catch (error) {
     console.error('Failed to update settings:', error);
     res.status(500).json({ error: 'Erro ao atualizar configurações.' });
   }
 });
+
+app.post(
+  '/api/admin/settings/theme',
+  requireAuth,
+  requireRole(['admin', 'gerente']),
+  async (req, res) => {
+    try {
+      await ensureInitialCatalogSeed();
+      const { prompt, enabled } = req.body as { prompt?: string; enabled?: boolean };
+      const rows = await db.select().from(storeSettings).limit(1);
+      const existing = rows[0];
+
+      const cleanPrompt = (prompt ?? existing?.themePrompt ?? '').trim();
+      const targetEnabled = enabled !== undefined ? Boolean(enabled) : true;
+
+      if (!cleanPrompt) {
+        if (!targetEnabled && existing) {
+          const [disabledRow] = await db
+            .update(storeSettings)
+            .set({ themeEnabled: false, updatedAt: new Date() })
+            .where(eq(storeSettings.id, existing.id))
+            .returning();
+          const serialized = serializeStoreSettings(disabledRow);
+          return res.json({
+            enabled: serialized.themeEnabled,
+            prompt: serialized.themePrompt,
+            theme: serialized.themeConfig,
+            settings: serialized,
+          });
+        }
+        return res
+          .status(400)
+          .json({ error: 'Descreva qual tema você deseja aplicar na vitrine.' });
+      }
+
+      const shouldGenerate =
+        prompt !== undefined || !existing?.themeConfigJson || !existing.themeConfigJson.trim();
+
+      let nextConfigJson = existing?.themeConfigJson || '';
+      if (shouldGenerate) {
+        const generated = await generateStoreThemeWithGemini(cleanPrompt);
+        nextConfigJson = JSON.stringify(generated);
+      }
+
+      if (!existing) {
+        const [created] = await db
+          .insert(storeSettings)
+          .values({
+            whatsappNumber: '5581989947016',
+            storeName: 'WH Store',
+            themeEnabled: targetEnabled,
+            themePrompt: cleanPrompt,
+            themeConfigJson: nextConfigJson,
+          })
+          .returning();
+        const serialized = serializeStoreSettings(created);
+        return res.json({
+          enabled: serialized.themeEnabled,
+          prompt: serialized.themePrompt,
+          theme: serialized.themeConfig,
+          settings: serialized,
+        });
+      }
+
+      const [updated] = await db
+        .update(storeSettings)
+        .set({
+          themeEnabled: targetEnabled,
+          themePrompt: cleanPrompt,
+          themeConfigJson: nextConfigJson,
+          updatedAt: new Date(),
+        })
+        .where(eq(storeSettings.id, existing.id))
+        .returning();
+
+      const serialized = serializeStoreSettings(updated);
+      return res.json({
+        enabled: serialized.themeEnabled,
+        prompt: serialized.themePrompt,
+        theme: serialized.themeConfig,
+        settings: serialized,
+      });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : '';
+      if (msg === 'MISSING_GEMINI_API_KEY') {
+        return res.status(503).json({
+          error:
+            'A chave da API Gemini (GEMINI_API_KEY) não está configurada no servidor. Verifique em Settings > Secrets.',
+        });
+      }
+      console.error('Failed to generate/save store theme:', error);
+      return res.status(502).json({
+        error:
+          'Não foi possível gerar o tema personalizado agora. Tente novamente ou verifique a API Gemini.',
+      });
+    }
+  }
+);
 
 // ======================= DASHBOARD =======================
 
@@ -2697,6 +2956,15 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
         .from(orderItems)
         .where(eq(orderItems.orderId, existing.id));
 
+      const oldItemsSnapshot = items.map((it) => ({
+        productId: it.productId,
+        quantity: it.quantity,
+        unitPrice: toNum(it.unitPrice),
+        unitCost: toNum(it.unitCost),
+        productName: it.productName,
+      }));
+      let didUpdateItems = false;
+
       let subtotal = toNum(existing.subtotal);
       let totalCost = toNum(existing.totalCost);
       let nextItemsSummary = existing.itemsSummary;
@@ -2704,11 +2972,10 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
 
       const nextStatusCandidate = status || existing.status;
 
-      // Allow updating items/quantities when stock has not been deducted yet and order is not cancelled
+      // Allow updating items/quantities on any non-cancelled order (stock deltas are reconciled below if already deducted)
       if (
         Array.isArray(bodyItems) &&
         bodyItems.length > 0 &&
-        !existing.stockDeducted &&
         nextStatusCandidate !== 'cancelado'
       ) {
         const productIds = bodyItems.map((i) => Number(i.productId));
@@ -2717,6 +2984,9 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
           .from(products)
           .where(inArray(products.id, productIds));
         const productMap = new Map(dbProducts.map((p) => [p.id, p]));
+        const existingItemByProductId = new Map(
+          oldItemsSnapshot.map((it) => [it.productId, it])
+        );
 
         let newSubtotal = 0;
         let newTotalCost = 0;
@@ -2736,15 +3006,20 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
           const prod = productMap.get(Number(it.productId));
           const qty = Math.max(1, Math.floor(Number(it.quantity || 1)));
           if (!prod) throw new Error('PRODUCT_NOT_FOUND');
-          const unitPrice = toNum(prod.salePrice);
-          const unitCost = toNum(prod.costPrice);
+          const prevItem = existingItemByProductId.get(prod.id);
+          const unitPrice = prevItem ? prevItem.unitPrice : toNum(prod.salePrice);
+          const unitCost = prevItem ? prevItem.unitCost : toNum(prod.costPrice);
+          const itemDisplayName =
+            prevItem && prevItem.productName.endsWith('(Brinde)')
+              ? prevItem.productName
+              : prod.name;
           const lineTotal = unitPrice * qty;
           newSubtotal += lineTotal;
           newTotalCost += unitCost * qty;
           prepared.push({
             orderId: existing.id,
             productId: prod.id,
-            productName: prod.name,
+            productName: itemDisplayName,
             category: prod.stockCategory || prod.category,
             quantity: qty,
             unitPrice: unitPrice.toFixed(2),
@@ -2769,6 +3044,7 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
           .join(', ');
         const warranties = prepared.map((it) => it.warrantyCode).filter(Boolean).join(', ');
         if (warranties) nextWarrantyCodes = warranties;
+        didUpdateItems = true;
       }
 
       const nextDiscount = discount !== undefined ? Math.max(0, toNum(discount)) : toNum(existing.discount);
@@ -2791,17 +3067,35 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
 
       const rawMethod = paymentMethod !== undefined ? paymentMethod.trim() : existing.paymentMethod;
       let resolvedPaymentMethod = rawMethod || 'Pix';
+      const prevGrossPaid =
+        existing.paymentStatus === 'pago'
+          ? toNum(existing.totalAmount)
+          : Math.max(
+              0,
+              Number((toNum(existing.totalAmount) - toNum(existing.remainingAmount)).toFixed(2))
+            );
       let nextPaidAmount = toNum(existing.paidAmount);
-      let nextRemainingAmount = Math.max(0, Number((nextTotalAmount - nextPaidAmount).toFixed(2)));
+      let nextRemainingAmount = Math.max(0, Number((nextTotalAmount - prevGrossPaid).toFixed(2)));
       let nextStatus = nextStatusCandidate;
       let nextPaymentStatus = paymentStatus || existing.paymentStatus;
-      let cardFeeTotal = 0;
+      let cardFeeTotal = Math.max(0, Number((prevGrossPaid - nextPaidAmount).toFixed(2)));
 
       const isReopeningFromCancel = existing.status === 'cancelado' && nextStatus !== 'cancelado';
       if (isReopeningFromCancel && nextPaymentStatus === 'pendente') {
         nextPaidAmount = 0;
         nextRemainingAmount = nextTotalAmount;
         cardFeeTotal = 0;
+      }
+
+      if (
+        !isReopeningFromCancel &&
+        nextStatus !== 'cancelado' &&
+        payDelta === 0 &&
+        nextPaymentStatus !== 'pago' &&
+        nextRemainingAmount > 0
+      ) {
+        nextPaymentStatus = nextPaidAmount > 0 ? 'parcial' : 'pendente';
+        if (nextStatus === 'pago') nextStatus = 'confirmado';
       }
 
       const prevAutoPix = await getOrderAutoPixNetCreditedTx(tx, existing.id);
@@ -2926,13 +3220,13 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
         }
 
         if (nextPaymentStatus === 'pago' && nextStatus !== 'cancelado') {
+          const remGross = Math.max(0, Number((nextTotalAmount - prevGrossPaid).toFixed(2)));
           const isSettlingFromPartial =
             existing.paymentStatus === 'parcial' &&
-            toNum(existing.remainingAmount) > 0 &&
+            remGross > 0 &&
             cleanOrderSplits.length === 0;
 
           if (isSettlingFromPartial) {
-            const remGross = toNum(existing.remainingAmount);
             const remResolved = resolveOrderPaymentSplits({
               paymentMethod: rawMethod,
               cardInstallments,
@@ -3061,43 +3355,139 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
             .from(products)
             .where(eq(products.id, item.productId));
           if (!prod) throw new Error('PRODUCT_NOT_FOUND');
-          if (prod.stockQty < item.quantity) {
+
+          const stockResolution = resolveOrderItemStockDeduction({
+            previousStatus: existing.status,
+            nextStatus,
+            previousStockDeducted: existing.stockDeducted,
+            nextPaymentStatus,
+            payDelta,
+            currentProductStockQty: prod.stockQty,
+            requestedQty: item.quantity,
+          });
+
+          if (stockResolution.insufficientStockError) {
             throw new Error(`INSUFFICIENT_STOCK:${prod.name}`);
           }
-          const newStock = prod.stockQty - item.quantity;
-          await tx
-            .update(products)
-            .set({
+
+          if (stockResolution.shouldRunDeduction && stockResolution.deductQty > 0) {
+            const newStock = stockResolution.newStockQty;
+            await tx
+              .update(products)
+              .set({
+                stockQty: newStock,
+                soldQty: prod.soldQty + stockResolution.deductQty,
+                active: newStock > 0,
+                updatedAt: new Date(),
+              })
+              .where(eq(products.id, prod.id));
+
+            vitrineSyncItems.push({
+              sku: prod.sku,
+              name: prod.name,
+              inCatalog: prod.inCatalog,
               stockQty: newStock,
-              soldQty: prod.soldQty + item.quantity,
-              active: newStock > 0,
-              updatedAt: new Date(),
-            })
-            .where(eq(products.id, prod.id));
+            });
 
-          vitrineSyncItems.push({
-            sku: prod.sku,
-            name: prod.name,
-            inCatalog: prod.inCatalog,
-            stockQty: newStock,
-          });
-
-          await tx.insert(stockMovements).values({
-            productId: prod.id,
-            productName: prod.name,
-            type: nextPaymentStatus === 'pago' ? 'venda_confirmada' : 'venda_fiado',
-            quantity: item.quantity,
-            previousStock: prod.stockQty,
-            newStock,
-            reason:
-              nextPaymentStatus === 'pago'
-                ? `Baixa automática — Confirmação de pagamento #${existing.orderCode}`
-                : `Baixa automática — Venda confirmada / fiado #${existing.orderCode}`,
-            orderId: existing.id,
-            createdByEmail: req.dbUser?.email || 'admin',
-          });
+            await tx.insert(stockMovements).values({
+              productId: prod.id,
+              productName: prod.name,
+              type: nextPaymentStatus === 'pago' ? 'venda_confirmada' : 'venda_fiado',
+              quantity: stockResolution.deductQty,
+              previousStock: prod.stockQty,
+              newStock,
+              reason:
+                nextPaymentStatus === 'pago'
+                  ? `Baixa automática — Confirmação de pagamento #${existing.orderCode}`
+                  : `Baixa automática — Venda confirmada / fiado #${existing.orderCode}`,
+              orderId: existing.id,
+              createdByEmail: req.dbUser?.email || 'admin',
+            });
+          } else {
+            vitrineSyncItems.push({
+              sku: prod.sku,
+              name: prod.name,
+              inCatalog: prod.inCatalog,
+              stockQty: Math.max(0, prod.stockQty),
+            });
+          }
         }
         nextStockDeducted = true;
+      } else if (existing.stockDeducted && didUpdateItems && nextStatus !== 'cancelado') {
+        const deltas = computeOrderItemStockDeltas(oldItemsSnapshot, items);
+        for (const d of deltas) {
+          const [prod] = await tx
+            .select()
+            .from(products)
+            .where(eq(products.id, d.productId));
+          if (!prod) throw new Error('PRODUCT_NOT_FOUND');
+
+          if (d.delta > 0) {
+            if (prod.stockQty < d.delta) {
+              throw new Error(`INSUFFICIENT_STOCK:${prod.name}`);
+            }
+            const newStock = prod.stockQty - d.delta;
+            await tx
+              .update(products)
+              .set({
+                stockQty: newStock,
+                soldQty: prod.soldQty + d.delta,
+                active: newStock > 0,
+                updatedAt: new Date(),
+              })
+              .where(eq(products.id, prod.id));
+
+            vitrineSyncItems.push({
+              sku: prod.sku,
+              name: prod.name,
+              inCatalog: prod.inCatalog,
+              stockQty: newStock,
+            });
+
+            await tx.insert(stockMovements).values({
+              productId: prod.id,
+              productName: prod.name,
+              type: nextPaymentStatus === 'pago' ? 'venda_confirmada' : 'venda_fiado',
+              quantity: d.delta,
+              previousStock: prod.stockQty,
+              newStock,
+              reason: `Baixa automática — Inclusão/ajuste de item no pedido #${existing.orderCode}`,
+              orderId: existing.id,
+              createdByEmail: req.dbUser?.email || 'admin',
+            });
+          } else if (d.delta < 0) {
+            const restoreQty = Math.abs(d.delta);
+            const newStock = prod.stockQty + restoreQty;
+            await tx
+              .update(products)
+              .set({
+                stockQty: newStock,
+                soldQty: Math.max(0, prod.soldQty - restoreQty),
+                active: newStock > 0 ? true : prod.active,
+                updatedAt: new Date(),
+              })
+              .where(eq(products.id, prod.id));
+
+            vitrineSyncItems.push({
+              sku: prod.sku,
+              name: prod.name,
+              inCatalog: prod.inCatalog,
+              stockQty: newStock,
+            });
+
+            await tx.insert(stockMovements).values({
+              productId: prod.id,
+              productName: prod.name,
+              type: 'estorno',
+              quantity: restoreQty,
+              previousStock: prod.stockQty,
+              newStock,
+              reason: `Estorno automático — Remoção/ajuste de item no pedido #${existing.orderCode}`,
+              orderId: existing.id,
+              createdByEmail: req.dbUser?.email || 'admin',
+            });
+          }
+        }
       }
 
       // Case 1B: Full payment confirmed -> settle financial revenue
@@ -3106,13 +3496,13 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
         if (!paymentDate) paymentDate = todayIso;
 
         if (payDelta === 0) {
+          const remGross = Math.max(0, Number((nextTotalAmount - prevGrossPaid).toFixed(2)));
           const settledFromPartial =
             existing.paymentStatus === 'parcial' &&
-            toNum(existing.remainingAmount) > 0 &&
+            remGross > 0 &&
             cleanOrderSplits.length === 0;
 
           if (settledFromPartial) {
-            const remGross = toNum(existing.remainingAmount);
             const remResolved = resolveOrderPaymentSplits({
               paymentMethod: rawMethod,
               cardInstallments,
@@ -3181,21 +3571,33 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
         }
       }
 
-      // Case 2: Confirmed order awaiting payment -> ensure pending 'a_receber' entry
-      if (nextStatus === 'confirmado' && nextPaymentStatus === 'pendente' && payDelta === 0) {
-        const existingFin = await tx
+      // Case 2: Confirmed order with remaining balance awaiting payment -> ensure pending 'a_receber' entry without overwriting settled receitas
+      if (
+        nextStatus === 'confirmado' &&
+        (nextPaymentStatus === 'pendente' || nextPaymentStatus === 'parcial') &&
+        nextRemainingAmount > 0 &&
+        payDelta === 0
+      ) {
+        const pendingReceivables = await tx
           .select()
           .from(financialEntries)
-          .where(eq(financialEntries.orderId, existing.id));
+          .where(
+            and(
+              eq(financialEntries.orderId, existing.id),
+              eq(financialEntries.type, 'a_receber'),
+              eq(financialEntries.status, 'pendente')
+            )
+          );
 
-        if (existingFin.length === 0) {
+        if (pendingReceivables.length === 0) {
           await tx.insert(financialEntries).values({
             type: 'a_receber',
-            category: 'Pedido Confirmado',
+            category:
+              nextPaymentStatus === 'parcial' ? 'Saldo Parcial a Receber' : 'Pedido Confirmado',
             description: `${existing.customerName} (#${existing.orderCode})`,
             paymentMethod: resolvedPaymentMethod,
-            amount: nextTotalAmount.toFixed(2),
-            costAmount: totalCost.toFixed(2),
+            amount: nextRemainingAmount.toFixed(2),
+            costAmount: nextPaymentStatus === 'parcial' ? '0.00' : totalCost.toFixed(2),
             status: 'pendente',
             dueDate: todayIso,
             orderId: existing.id,
@@ -3205,16 +3607,15 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(['admin', 'gerente',
           await tx
             .update(financialEntries)
             .set({
-              type: 'a_receber',
-              category: 'Pedido Confirmado',
+              category:
+                nextPaymentStatus === 'parcial' ? 'Saldo Parcial a Receber' : 'Pedido Confirmado',
               description: `${existing.customerName} (#${existing.orderCode})`,
               paymentMethod: resolvedPaymentMethod,
               amount: nextRemainingAmount.toFixed(2),
-              costAmount: totalCost.toFixed(2),
-              status: 'pendente',
+              ...(nextPaymentStatus === 'pendente' ? { costAmount: totalCost.toFixed(2) } : {}),
               dueDate: todayIso,
             })
-            .where(eq(financialEntries.id, existingFin[0].id));
+            .where(eq(financialEntries.id, pendingReceivables[0].id));
         }
       }
 
@@ -4293,9 +4694,187 @@ app.get('/api/admin/reports/full-export', requireAuth, requireRole(['admin', 'ge
 
 // ======================= VITE / STATIC SERVING =======================
 
+async function reconcileConfirmedFiadoOrdersStock() {
+  try {
+    const pendingDeductionOrders = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.stockDeducted, false), inArray(orders.status, ['confirmado', 'pago'])));
+
+    if (pendingDeductionOrders.length === 0) return;
+
+    const vitrineSyncItems: SupabaseStockUpdateInput[] = [];
+
+    await db.transaction(async (tx) => {
+      for (const ord of pendingDeductionOrders) {
+        const items = await tx
+          .select()
+          .from(orderItems)
+          .where(eq(orderItems.orderId, ord.id));
+
+        for (const item of items) {
+          const [prod] = await tx
+            .select()
+            .from(products)
+            .where(eq(products.id, item.productId));
+          if (!prod) continue;
+
+          const deductQty = Math.min(Math.max(0, prod.stockQty), item.quantity);
+          if (deductQty > 0) {
+            const newStock = prod.stockQty - deductQty;
+            await tx
+              .update(products)
+              .set({
+                stockQty: newStock,
+                soldQty: prod.soldQty + deductQty,
+                active: newStock > 0,
+                updatedAt: new Date(),
+              })
+              .where(eq(products.id, prod.id));
+
+            await tx.insert(stockMovements).values({
+              productId: prod.id,
+              productName: prod.name,
+              type: ord.paymentStatus === 'pago' ? 'venda_confirmada' : 'venda_fiado',
+              quantity: deductQty,
+              previousStock: prod.stockQty,
+              newStock,
+              reason: `Baixa automática (Fiado / A prazo) — Pedido #${ord.orderCode}`,
+              orderId: ord.id,
+              createdByEmail: 'sistema@whstore.com.br',
+            });
+
+            vitrineSyncItems.push({
+              sku: prod.sku,
+              name: prod.name,
+              inCatalog: prod.inCatalog,
+              stockQty: newStock,
+            });
+          }
+        }
+
+        await tx
+          .update(orders)
+          .set({ stockDeducted: true, updatedAt: new Date() })
+          .where(eq(orders.id, ord.id));
+      }
+    });
+
+    if (vitrineSyncItems.length > 0) {
+      await syncVitrineStock(vitrineSyncItems);
+    }
+  } catch (error) {
+    console.error('Failed to reconcile confirmed fiado orders stock:', error);
+  }
+}
+
+function escapeHtmlAttr(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function slugifyMetaTarget(text: string): string {
+  return (text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+async function injectStorefrontHtmlMeta(html: string, reqPath: string): Promise<string> {
+  try {
+    const rows = await db.select().from(storeSettings).limit(1);
+    const s = rows[0];
+    const activeTheme =
+      s?.themeEnabled && s.themeConfigJson
+        ? parseStoredThemeConfig(s.themeConfigJson, s.themePrompt)
+        : null;
+
+    let pageTitle = 'WH STORE | Catálogo & Joias';
+    let pageDescription =
+      'Catálogo online e vitrine virtual sofisticada de joias, relógios e acessórios da WH Store com pedidos via WhatsApp.';
+    let pageImage = '';
+
+    if (activeTheme) {
+      pageTitle = `WH STORE · ${activeTheme.themeTitle}`;
+      pageDescription = `${activeTheme.greetingTitle} — ${activeTheme.greetingSubtitle}`;
+    }
+
+    if (reqPath.toLowerCase().startsWith('/produto/')) {
+      const slug = decodeURIComponent(reqPath.slice('/produto/'.length).replace(/\/+$/, ''));
+      const catalogProducts = await db.select().from(products).where(eq(products.active, true));
+      const matched =
+        catalogProducts.find((p) => {
+          const baseSlug = slugifyMetaTarget(p.name);
+          return (
+            baseSlug === slug ||
+            slug.endsWith(`--${p.sku}`) ||
+            slug.endsWith(`--${p.id}`) ||
+            slug.endsWith(`--prod-${p.id}`) ||
+            String(p.id) === slug ||
+            p.sku === slug
+          );
+        }) || null;
+
+      if (matched) {
+        const priceNum = toNum(matched.salePrice);
+        const priceLabel =
+          priceNum > 0
+            ? priceNum.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+            : 'Valor a definir';
+        pageTitle = activeTheme
+          ? `${activeTheme.badgeText} · ${matched.name} (${priceLabel}) | WH Store`
+          : `${matched.name} (${priceLabel}) | WH Store`;
+        pageDescription = activeTheme
+          ? `${activeTheme.greetingTitle} · ${matched.name} (${priceLabel}) na WH Store.`
+          : matched.description?.trim() || `${matched.name} (${priceLabel}) na WH Store Joias & Acessórios.`;
+        if (matched.imageUrl) {
+          pageImage = matched.imageUrl;
+        }
+      }
+    }
+
+    let out = html
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(pageTitle)}</title>`)
+      .replace(
+        /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="description" content="${escapeHtmlAttr(pageDescription)}" />`
+      )
+      .replace(
+        /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:title" content="${escapeHtmlAttr(pageTitle)}" />`
+      )
+      .replace(
+        /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:description" content="${escapeHtmlAttr(pageDescription)}" />`
+      );
+
+    if (pageImage) {
+      out = out
+        .replace(
+          /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
+          `<meta property="og:image" content="${escapeHtmlAttr(pageImage)}" />`
+        )
+        .replace(
+          /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
+          `<meta name="twitter:image" content="${escapeHtmlAttr(pageImage)}" />`
+        );
+    }
+
+    return out;
+  } catch {
+    return html;
+  }
+}
+
 async function startServer() {
   await ensureSchemaExtensions();
   await ensureInitialCatalogSeed();
+  await reconcileConfirmedFiadoOrdersStock();
   const isProdRuntime =
     process.env.NODE_ENV === 'production' ||
     process.env.npm_lifecycle_event === 'start';
@@ -4314,6 +4893,18 @@ async function startServer() {
         throw err;
       });
 
+    app.get(['/', '/produto/*'], async (req, res, next) => {
+      try {
+        const vite = await viteReady;
+        const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const finalHtml = await injectStorefrontHtmlMeta(transformed, req.path);
+        res.status(200).set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-store' }).end(finalHtml);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use((req, res, next) => {
       viteReady
         .then((vite) => vite.middlewares(req, res, next))
@@ -4321,12 +4912,18 @@ async function startServer() {
     });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, { index: false }));
     app.use('/api', (_req, res) => {
       res.status(404).json({ error: 'Rota da API não encontrada.' });
     });
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.get('*', async (req, res) => {
+      try {
+        const rawHtml = fs.readFileSync(path.join(distPath, 'index.html'), 'utf-8');
+        const finalHtml = await injectStorefrontHtmlMeta(rawHtml, req.path);
+        res.status(200).set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-store' }).end(finalHtml);
+      } catch {
+        res.sendFile(path.join(distPath, 'index.html'));
+      }
     });
   }
 

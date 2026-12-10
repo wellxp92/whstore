@@ -14,7 +14,9 @@ import {
 } from 'lucide-react';
 import { CartItem } from '../types.ts';
 import { resolveApiUrl } from '../lib/apiUrl.ts';
+import type { StoreThemeConfig } from '../lib/storeTheme.ts';
 import { FALLBACK_PRODUCT_IMAGE, formatCurrency } from '../services/storage.ts';
+import { ThemeMotifIcon } from './ThemeMotifIcon.tsx';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -23,6 +25,7 @@ interface CartDrawerProps {
   onUpdateQuantity: (productId: string, quantity: number) => void;
   onClearCart: () => void;
   whatsappNumber: string;
+  activeTheme?: StoreThemeConfig | null;
 }
 
 export const CartDrawer: React.FC<CartDrawerProps> = ({
@@ -32,6 +35,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onUpdateQuantity,
   onClearCart,
   whatsappNumber,
+  activeTheme = null,
 }) => {
   const [showCheckoutForm, setShowCheckoutForm] = useState(false);
   const [customerName, setCustomerName] = useState('');
@@ -232,9 +236,23 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 <ShoppingBag className="w-3.5 h-3.5" />
               </div>
               <div>
-                <h2 className="font-serif font-bold text-black text-base">
-                  Sua Sacola
-                </h2>
+                <div className="flex items-center gap-1.5">
+                  <h2 className="font-serif font-bold text-black text-base">
+                    Sua Sacola
+                  </h2>
+                  {activeTheme && (
+                    <span className="inline-flex items-center gap-1 wh-themed-accent-text">
+                      <ThemeMotifIcon
+                        motif={activeTheme.decorations?.[0] || activeTheme.motif}
+                        className="w-3.5 h-3.5"
+                      />
+                      <ThemeMotifIcon
+                        motif={activeTheme.decorations?.[1] || 'gift'}
+                        className="w-3.5 h-3.5"
+                      />
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] text-neutral-500">
                   {totalItemsCount} {totalItemsCount === 1 ? 'peça' : 'peças'}
                 </p>

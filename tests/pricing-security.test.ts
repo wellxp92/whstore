@@ -25,6 +25,10 @@ import {
   isChristmasGiftProductName,
   isDecemberPromotionActive,
 } from '../src/lib/christmasGift.ts';
+import {
+  computeOrderItemStockDeltas,
+  resolveOrderItemStockDeduction,
+} from '../src/lib/orderStock.ts';
 import { PDF_INVESTMENTS, PDF_MONTHLY_INSTALLMENTS } from '../src/db/importRealData.ts';
 import {
   checkAuthRateLimit,
@@ -48,6 +52,16 @@ import {
   sanitizeApiBaseUrl,
 } from '../src/lib/apiUrl.ts';
 import { buildSupabaseProductImageRows, generateUuidV4 } from '../src/services/products.ts';
+import {
+  buildStoreThemeCssVars,
+  ensureDarkReadableBg,
+  ensureRefinedAccent,
+  ensureSoftLightBg,
+  getRelativeLuminance,
+  normalizeStoreThemeConfig,
+  parseStoredThemeConfig,
+  sanitizeHexColor,
+} from '../src/lib/storeTheme.ts';
 
 test('calculateSuggestedPrice applies 35% profit + R$ 10 operational + 5.1% fee accurately', () => {
   const res = calculateSuggestedPrice(100);
@@ -436,3 +450,140 @@ test('resolveOrderPaymentSplits calculates card fee only on card portion when sp
   ]);
   assert.equal(formattedSingle, 'Pix');
 });
+
+test('resolveOrderItemStockDeduction never blocks fiado settlement or payment when stock was already deducted or zeroed', () => {
+  // 1. Standard fiado order already had stock deducted -> skip deduction on payment
+  const alreadyDeducted = resolveOrderItemStockDeduction({
+    previousStatus: 'confirmado',
+    nextStatus: 'pago',
+    previousStockDeducted: true,
+    nextPaymentStatus: 'pago',
+    payDelta: 100,
+    currentProductStockQty: 0,
+    requestedQty: 1,
+  });
+  assert.deepEqual(alreadyDeducted, {
+    shouldRunDeduction: false,
+    insufficientStockError: false,
+    deductQty: 0,
+    newStockQty: 0,
+  });
+
+  // 2. Legacy confirmed fiado order (stockDeducted=false) where product stock is already 0 -> do NOT fail payment
+  const confirmedWithZeroStock = resolveOrderItemStockDeduction({
+    previousStatus: 'confirmado',
+    nextStatus: 'pago',
+    previousStockDeducted: false,
+    nextPaymentStatus: 'pago',
+    payDelta: 120,
+    currentProductStockQty: 0,
+    requestedQty: 1,
+  });
+  assert.deepEqual(confirmedWithZeroStock, {
+    shouldRunDeduction: true,
+    insufficientStockError: false,
+    deductQty: 0,
+    newStockQty: 0,
+  });
+
+  // 3. Unpaid catalog order awaiting confirmation without payment still guards insufficient stock
+  const catalogPending = resolveOrderItemStockDeduction({
+    previousStatus: 'aguardando_confirmacao',
+    nextStatus: 'confirmado',
+    previousStockDeducted: false,
+    nextPaymentStatus: 'pendente',
+    payDelta: 0,
+    currentProductStockQty: 0,
+    requestedQty: 1,
+  });
+  assert.equal(catalogPending.insufficientStockError, true);
+  assert.equal(catalogPending.shouldRunDeduction, false);
+});
+
+test('computeOrderItemStockDeltas calculates exact stock deltas when adding, removing, or changing item quantities on finalized orders', () => {
+  const deltas = computeOrderItemStockDeltas(
+    [
+      { productId: 10, quantity: 1 },
+      { productId: 20, quantity: 2 },
+    ],
+    [
+      { productId: 10, quantity: 1 }, // unchanged
+      { productId: 20, quantity: 1 }, // decreased by 1 -> restore +1
+      { productId: 30, quantity: 2 }, // newly added -> deduct 2
+    ]
+  );
+
+  assert.deepEqual(deltas, [
+    { productId: 20, oldQty: 2, newQty: 1, delta: -1 },
+    { productId: 30, oldQty: 0, newQty: 2, delta: 2 },
+  ]);
+
+  const noChanges = computeOrderItemStockDeltas(
+    [{ productId: 10, quantity: 2 }],
+    [
+      { productId: 10, quantity: 1 },
+      { productId: 10, quantity: 1 },
+    ]
+  );
+  assert.deepEqual(noChanges, []);
+});
+
+test('storeTheme clamps bright or neon colors to subtle, WCAG-readable storefront palettes', () => {
+  assert.equal(sanitizeHexColor('#abc', '#000000'), '#AABBCC');
+  assert.equal(sanitizeHexColor('not-a-color', '#1F2421'), '#1F2421');
+
+  // Neon lime/yellow inputs must be darkened so white bar/hero text keeps high contrast
+  const safeBar = ensureDarkReadableBg('#00FF00');
+  assert.ok(getRelativeLuminance(safeBar) <= 0.14);
+
+  // Dark input for soft band must be lifted into airy soft pastel/neutral surface
+  const safeSoft = ensureSoftLightBg('#8B0000');
+  assert.ok(getRelativeLuminance(safeSoft) >= 0.89);
+
+  // Bright yellow accent must be toned down for legibility on white/soft bands
+  const safeAccent = ensureRefinedAccent('#FFFF00');
+  assert.ok(getRelativeLuminance(safeAccent) <= 0.48);
+
+  const normalized = normalizeStoreThemeConfig(
+    {
+      themeTitle: 'Natal Elegante',
+      badgeText: 'Edição de Natal',
+      announcementText: 'Presentes com envio cuidadoso acima de R$ 200',
+      greetingTitle: 'Boas Festas na WH Store',
+      greetingSubtitle: 'Peças em Prata 925 pensadas para presentear.',
+      announcementBg: '#00FF44',
+      accentHex: '#FFFF99',
+      accentSoftBg: '#220000',
+      motif: 'pine',
+    },
+    'Natal em verde e dourado'
+  );
+
+  assert.equal(normalized.motif, 'pine');
+  assert.deepEqual(normalized.decorations, ['pine', 'gift', 'ornament', 'snowflake']);
+  assert.equal(normalized.announcementTextHex, '#FAF8F5');
+  assert.ok(getRelativeLuminance(normalized.announcementBg) <= 0.14);
+  assert.ok(getRelativeLuminance(normalized.accentSoftBg) >= 0.89);
+
+  const customDecorations = normalizeStoreThemeConfig(
+    {
+      motif: 'gift',
+      decorations: ['gift', 'pine', 'invalid-icon', 'gift', 'star', 'sparkle', 'snowflake'] as unknown as import('../src/lib/storeTheme.ts').StoreThemeMotif[],
+    },
+    'Natal com presentes e árvore'
+  );
+  assert.deepEqual(customDecorations.decorations, ['gift', 'pine', 'star', 'snowflake']);
+
+  const parsed = parseStoredThemeConfig(JSON.stringify(normalized), 'Natal');
+  assert.equal(parsed?.motif, 'pine');
+  assert.deepEqual(parsed?.decorations, ['pine', 'gift', 'ornament', 'snowflake']);
+  assert.equal(parseStoredThemeConfig('{invalid-json', 'Natal'), null);
+
+  const cssVars = buildStoreThemeCssVars(normalized);
+  assert.equal(cssVars?.['--wh-bar-bg'], normalized.announcementBg);
+  assert.equal(cssVars?.['--wh-accent'], normalized.accentHex);
+  assert.equal(buildStoreThemeCssVars(null), undefined);
+});
+
+
+

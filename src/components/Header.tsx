@@ -1,5 +1,7 @@
 import React from 'react';
 import { ShoppingBag, MessageCircle, Heart, Truck } from 'lucide-react';
+import type { StoreThemeConfig } from '../lib/storeTheme.ts';
+import { ThemeMotifIcon } from './ThemeMotifIcon.tsx';
 
 interface HeaderProps {
   cartCount: number;
@@ -7,6 +9,7 @@ interface HeaderProps {
   onOpenCart: () => void;
   onOpenFavorites: () => void;
   whatsappNumber: string;
+  activeTheme?: StoreThemeConfig | null;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -15,6 +18,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenCart,
   onOpenFavorites,
   whatsappNumber,
+  activeTheme,
 }) => {
   const cleanNumber = whatsappNumber.replace(/\D/g, '');
   const message = encodeURIComponent(
@@ -24,13 +28,33 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <div className="sticky top-0 z-40">
-      {/* Free Shipping Announcement Bar */}
-      <div className="bg-black text-white text-[10px] sm:text-xs py-1 sm:py-1.5 px-2.5 sm:px-3 text-center tracking-wide font-medium flex items-center justify-center gap-1.5 sm:gap-2 border-b border-neutral-800">
-        <Truck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-neutral-300 shrink-0" />
-        <span>
-          FRETE GRÁTIS para compras acima de{' '}
-          <strong className="font-bold underline decoration-white/50">R$ 200,00</strong>
-        </span>
+      {/* Free Shipping / Seasonal Announcement Bar */}
+      <div
+        className={`text-[10px] sm:text-xs py-1 sm:py-1.5 px-2.5 sm:px-3 text-center tracking-wide font-medium flex items-center justify-center gap-1.5 sm:gap-2 border-b ${
+          activeTheme ? 'wh-themed-bar' : 'bg-black text-white border-neutral-800'
+        }`}
+      >
+        {activeTheme ? (
+          <>
+            <ThemeMotifIcon
+              motif={activeTheme.decorations?.[0] || activeTheme.motif}
+              className="w-3.5 h-3.5 opacity-90 shrink-0"
+            />
+            <span>{activeTheme.announcementText}</span>
+            <ThemeMotifIcon
+              motif={activeTheme.decorations?.[1] || 'gift'}
+              className="w-3.5 h-3.5 opacity-90 shrink-0"
+            />
+          </>
+        ) : (
+          <>
+            <Truck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-neutral-300 shrink-0" />
+            <span>
+              FRETE GRÁTIS para compras acima de{' '}
+              <strong className="font-bold underline decoration-white/50">R$ 200,00</strong>
+            </span>
+          </>
+        )}
       </div>
 
       {/* Main Navigation Bar */}

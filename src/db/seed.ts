@@ -8,11 +8,27 @@ export async function ensureSchemaExtensions() {
   if (schemaMigrated) return;
   try {
     const check = await pool.query(
-      "SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'store_settings' AND column_name = 'cash_balance' LIMIT 1"
+      "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'store_settings'"
     );
-    if (check.rows.length === 0) {
+    const existingCols = new Set(check.rows.map((r: { column_name: string }) => r.column_name));
+    if (!existingCols.has('cash_balance')) {
       await pool.query(
         'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS cash_balance numeric(12, 2) NOT NULL DEFAULT 0'
+      );
+    }
+    if (!existingCols.has('theme_enabled')) {
+      await pool.query(
+        'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS theme_enabled boolean NOT NULL DEFAULT false'
+      );
+    }
+    if (!existingCols.has('theme_prompt')) {
+      await pool.query(
+        "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS theme_prompt text NOT NULL DEFAULT ''"
+      );
+    }
+    if (!existingCols.has('theme_config_json')) {
+      await pool.query(
+        "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS theme_config_json text NOT NULL DEFAULT ''"
       );
     }
     schemaMigrated = true;

@@ -1,15 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, CreditCard, Gift, Plus, RotateCcw, Search, Trash2, UserCheck, X } from 'lucide-react';
+import { CheckCircle2, CreditCard, Plus, RotateCcw, Search, Trash2, UserCheck, X } from 'lucide-react';
 import {
   ModalTransition,
   TableSkeleton,
   TopProgressBar,
 } from '../../components/admin/MotionPrimitives.tsx';
+import { ProductSearchSelect } from '../../components/admin/ProductSearchSelect.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
-import {
-  isChristmasGiftProductName,
-  isDecemberPromotionActive,
-} from '../../lib/christmasGift.ts';
+import { isChristmasGiftProductName } from '../../lib/christmasGift.ts';
 import {
   CREDIT_CARD_INSTALLMENT_RATES,
   type PaymentSplitInput,
@@ -205,14 +203,6 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
   const [creatingOrder, setCreatingOrder] = useState(false);
 
   const availableProducts = useMemo(() => products.filter((p) => p.stockQty > 0), [products]);
-  const decemberPromoActive = isDecemberPromotionActive();
-  const stockedChristmasKit = useMemo(
-    () =>
-      decemberPromoActive
-        ? availableProducts.find((p) => isChristmasGiftProductName(p.name)) || null
-        : null,
-    [decemberPromoActive, availableProducts]
-  );
 
   useEffect(() => {
     setStatusFilter(
@@ -311,25 +301,46 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
   };
 
   const canEditOrderItems = Boolean(
-    selectedOrder && selectedOrder.status !== 'cancelado' && !selectedOrder.stockDeducted
+    selectedOrder &&
+      selectedOrder.status !== 'cancelado' &&
+      (selectedOrder.items.length > 0 || selectedOrder.source !== 'historico_pdf')
   );
+
+  const editItemsChanged = useMemo(() => {
+    if (!selectedOrder) return false;
+    const normalize = (list: Array<{ productId: number; quantity: number }>) => {
+      const map = new Map<number, number>();
+      for (const it of list) {
+        map.set(it.productId, (map.get(it.productId) || 0) + Math.max(1, it.quantity));
+      }
+      return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
+    };
+    const orig = normalize(selectedOrder.items);
+    const curr = normalize(editItems);
+    if (orig.length !== curr.length) return true;
+    return orig.some(([pid, qty], idx) => pid !== curr[idx][0] || qty !== curr[idx][1]);
+  }, [selectedOrder, editItems]);
 
   const editSubtotal = useMemo(() => {
     if (!selectedOrder) return 0;
-    if (canEditOrderItems && editItems.length > 0) {
+    if (canEditOrderItems && editItems.length > 0 && editItemsChanged) {
       return Number(
         editItems
           .reduce((sum, item) => {
             const prod = products.find((p) => p.id === item.productId);
-            const fallbackUnit =
-              selectedOrder.items.find((i) => i.productId === item.productId)?.unitPrice ?? 0;
-            return sum + (prod ? prod.salePrice : fallbackUnit) * item.quantity;
+            const existingItem = selectedOrder.items.find((i) => i.productId === item.productId);
+            const unitPrice = existingItem
+              ? existingItem.unitPrice
+              : prod
+                ? prod.salePrice
+                : 0;
+            return sum + unitPrice * item.quantity;
           }, 0)
           .toFixed(2)
       );
     }
     return selectedOrder.subtotal;
-  }, [selectedOrder, canEditOrderItems, editItems, products]);
+  }, [selectedOrder, canEditOrderItems, editItems, editItemsChanged, products]);
 
   const editDiscountComputed = useMemo(() => {
     if (!selectedOrder) return { amount: 0, couponLabel: '' };
@@ -483,7 +494,11 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
         body: JSON.stringify({
           status: nextStatus,
           paymentStatus: nextPaymentStatus ?? selectedOrder.paymentStatus,
-          ...(canEditOrderItems && nextStatus !== 'cancelado' && editItems.length > 0
+          ...(!isReceiptSubmission &&
+          canEditOrderItems &&
+          nextStatus !== 'cancelado' &&
+          editItems.length > 0 &&
+          editItemsChanged
             ? { items: editItems }
             : {}),
           discount: editDiscountComputed.amount,
@@ -521,7 +536,7 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
           changeNote: overrideChangeNote ?? changeNoteInput,
         }),
       });
-      if (data.order.stockDeducted !== selectedOrder.stockDeducted) {
+      if (editItemsChanged || data.order.stockDeducted !== selectedOrder.stockDeducted) {
         apiFetch<{ products: ProductRecord[] }>('/api/admin/products')
           .then((p) => setProducts(p.products))
           .catch(() => undefined);
@@ -1177,7 +1192,11 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
                   {selectedOrder.warrantyCodes || 'Sem código'}
                 </p>
                 <p className="text-zinc-600">
-                  {selectedOrder.stockDeducted ? 'Estoque baixado' : 'Aguardando confirmação'}
+                  {selectedOrder.stockDeducted
+                    ? selectedOrder.paymentStatus === 'pago'
+                      ? 'Estoque baixado'
+                      : 'Estoque já baixado (venda fiado)'
+                    : 'Aguardando confirmação'}
                 </p>
               </div>
             </div>
@@ -1230,68 +1249,77 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
               </div>
 
               {canEditOrderItems && editItems.length > 0 ? (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {editItems.map((item, idx) => {
                     const prod = products.find((p) => p.id === item.productId);
                     const fallbackItem = selectedOrder.items.find((i) => i.productId === item.productId);
-                    const unitPrice = prod ? prod.salePrice : fallbackItem?.unitPrice ?? 0;
-                    const isSelectedOut = !availableProducts.some((p) => p.id === item.productId);
+                    const unitPrice = fallbackItem ? fallbackItem.unitPrice : prod ? prod.salePrice : 0;
                     return (
-                      <div key={idx} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                        <select
-                          value={item.productId}
-                          onChange={(e) =>
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-zinc-200 bg-zinc-50/50 p-2.5 sm:p-3 space-y-2.5"
+                      >
+                        <ProductSearchSelect
+                          products={availableProducts}
+                          selectedProductId={item.productId}
+                          fallbackProduct={
+                            prod || fallbackItem
+                              ? {
+                                  productId: item.productId,
+                                  productName: prod?.name || fallbackItem?.productName || '',
+                                  unitPrice,
+                                  imageUrl: prod?.imageUrl || '',
+                                }
+                              : undefined
+                          }
+                          onSelect={(nextProductId) =>
                             setEditItems((prev) =>
                               prev.map((it, i) =>
-                                i === idx ? { ...it, productId: Number(e.target.value) } : it
+                                i === idx ? { ...it, productId: nextProductId } : it
                               )
                             )
                           }
-                          className="flex-1 min-w-[180px] px-3 py-2 text-xs sm:text-sm border border-zinc-200 rounded-lg bg-white"
-                        >
-                          {isSelectedOut && (prod || fallbackItem) && (
-                            <option value={item.productId}>
-                              {prod
-                                ? `${prod.name} (${formatBRL(prod.salePrice)} · est: ${prod.stockQty})`
-                                : `${fallbackItem?.productName} (${formatBRL(fallbackItem?.unitPrice ?? 0)})`}
-                            </option>
-                          )}
-                          {availableProducts.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name} ({formatBRL(p.salePrice)} · est: {p.stockQty})
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="number"
-                          min="1"
-                          value={item.quantity}
-                          onChange={(e) =>
-                            setEditItems((prev) =>
-                              prev.map((it, i) =>
-                                i === idx
-                                  ? { ...it, quantity: Math.max(1, Number(e.target.value)) }
-                                  : it
-                              )
-                            )
-                          }
-                          className="w-20 px-2.5 py-2 text-xs sm:text-sm font-mono border border-zinc-200 rounded-lg"
                         />
-                        <span className="w-24 text-right font-mono tabular-nums text-xs font-semibold text-zinc-900">
-                          {formatBRL(unitPrice * item.quantity)}
-                        </span>
-                        {editItems.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditItems((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            className="p-2 text-red-500 hover:bg-red-50 rounded-lg cursor-pointer"
-                            title="Remover peça"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-200/70">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] font-medium text-zinc-500">Qtd:</span>
+                            <input
+                              type="number"
+                              min="1"
+                              value={item.quantity}
+                              onChange={(e) =>
+                                setEditItems((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx
+                                      ? { ...it, quantity: Math.max(1, Number(e.target.value)) }
+                                      : it
+                                  )
+                                )
+                              }
+                              className="w-20 px-2.5 py-1.5 text-xs sm:text-sm font-mono border border-zinc-200 rounded-lg bg-white"
+                            />
+                            <span className="text-[11px] text-zinc-500 font-mono">
+                              × {formatBRL(unitPrice)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 ml-auto">
+                            <span className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-zinc-950">
+                              {formatBRL(unitPrice * item.quantity)}
+                            </span>
+                            {editItems.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditItems((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg cursor-pointer"
+                                title="Remover peça"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     );
                   })}
@@ -1301,6 +1329,14 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
                       Total atualizado: {formatBRL(editGrossTotal)}
                     </span>
                   </div>
+                  {selectedOrder.paymentStatus === 'pago' &&
+                    editItemsChanged &&
+                    editGrossTotal > selectedOrder.totalAmount + 0.01 && (
+                      <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                        Ao salvar novos produtos, a diferença (+
+                        {formatBRL(editGrossTotal - selectedOrder.totalAmount)}) ficará em aberto para você registrar o recebimento (Pix, Dinheiro ou Cartão).
+                      </p>
+                    )}
                 </div>
               ) : selectedOrder.items.length > 0 ? (
                 <div className="border border-zinc-200 rounded-lg divide-y divide-zinc-100">
@@ -1970,9 +2006,22 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
                   <button
                     type="button"
                     disabled={updatingOrder || deletingOrder}
-                    onClick={() =>
-                      applyOrderUpdate(selectedOrder.status, selectedOrder.paymentStatus)
-                    }
+                    onClick={() => {
+                      if (
+                        selectedOrder.paymentStatus === 'pago' &&
+                        editItemsChanged &&
+                        editGrossTotal > selectedOrder.totalAmount + 0.01
+                      ) {
+                        applyOrderUpdate(
+                          'confirmado',
+                          'parcial',
+                          undefined,
+                          'Itens adicionados à venda após finalização.'
+                        );
+                        return;
+                      }
+                      applyOrderUpdate(selectedOrder.status, selectedOrder.paymentStatus);
+                    }}
                     className="px-4 py-2 rounded-lg border border-zinc-300 bg-white text-zinc-900 text-xs font-semibold hover:bg-zinc-50 cursor-pointer"
                   >
                     Salvar Alterações
@@ -2073,7 +2122,7 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
       <ModalTransition
         open={newModalOpen}
         onClose={() => setNewModalOpen(false)}
-        maxWidthClass="max-w-2xl"
+        maxWidthClass="max-w-3xl"
       >
         <form
           onSubmit={handleCreateOrder}
@@ -2194,82 +2243,65 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
                 Nenhuma peça com estoque disponível no momento.
               </div>
             ) : (
-              <div className="space-y-2">
-                {newItems.map((item, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
-                    <select
-                      value={item.productId}
-                      onChange={(e) =>
-                        setNewItems((prev) =>
-                          prev.map((it, i) =>
-                            i === idx ? { ...it, productId: Number(e.target.value) } : it
-                          )
-                        )
-                      }
-                      className="flex-1 px-3 py-2 text-sm border border-zinc-200 rounded-lg bg-white"
+              <div className="space-y-2.5">
+                {newItems.map((item, idx) => {
+                  const prod = products.find((p) => p.id === item.productId);
+                  const unitPrice = prod ? prod.salePrice : 0;
+                  return (
+                    <div
+                      key={idx}
+                      className="rounded-xl border border-zinc-200 bg-zinc-50/50 p-2.5 sm:p-3 space-y-2.5"
                     >
-                      {availableProducts.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({formatBRL(p.salePrice)} · est: {p.stockQty})
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min="1"
-                      value={item.quantity}
-                      onChange={(e) =>
-                        setNewItems((prev) =>
-                          prev.map((it, i) =>
-                            i === idx
-                              ? { ...it, quantity: Math.max(1, Number(e.target.value)) }
-                              : it
+                      <ProductSearchSelect
+                        products={availableProducts}
+                        selectedProductId={item.productId}
+                        onSelect={(nextProductId) =>
+                          setNewItems((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, productId: nextProductId } : it
+                            )
                           )
-                        )
-                      }
-                      className="w-20 px-3 py-2 text-sm font-mono border border-zinc-200 rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setNewItems((prev) => prev.filter((_, i) => i !== idx))}
-                      className="p-2 text-zinc-400 hover:text-red-600 cursor-pointer"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {decemberPromoActive && stockedChristmasKit && (
-              <div className="p-2.5 rounded-lg bg-amber-50/80 border border-amber-200/80 flex items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 text-amber-950 min-w-0">
-                  <Gift className="h-4 w-4 text-amber-600 shrink-0" />
-                  <span className="truncate">
-                    <strong>{stockedChristmasKit.name}:</strong>{' '}
-                    {stockedChristmasKit.salePrice > 0
-                      ? formatBRL(stockedChristmasKit.salePrice)
-                      : 'Valor em aberto (defina no Estoque)'}{' '}
-                    · est: {stockedChristmasKit.stockQty}
-                  </span>
-                </div>
-                {newItems.some((it) => it.productId === stockedChristmasKit.id) ? (
-                  <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
-                    Adicionado à venda
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setNewItems((prev) => [
-                        ...prev,
-                        { productId: stockedChristmasKit.id, quantity: 1 },
-                      ])
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-950 text-white text-[11px] font-semibold hover:bg-zinc-800 cursor-pointer shrink-0"
-                  >
-                    + Incluir Kit
-                  </button>
-                )}
+                        }
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-200/70">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-medium text-zinc-500">Qtd:</span>
+                          <input
+                            type="number"
+                            min="1"
+                            value={item.quantity}
+                            onChange={(e) =>
+                              setNewItems((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx
+                                    ? { ...it, quantity: Math.max(1, Number(e.target.value)) }
+                                    : it
+                                )
+                              )
+                            }
+                            className="w-20 px-2.5 py-1.5 text-xs sm:text-sm font-mono border border-zinc-200 rounded-lg bg-white"
+                          />
+                          <span className="text-[11px] text-zinc-500 font-mono">
+                            × {formatBRL(unitPrice)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 ml-auto">
+                          <span className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-zinc-950">
+                            {formatBRL(unitPrice * item.quantity)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setNewItems((prev) => prev.filter((_, i) => i !== idx))}
+                            className="p-1.5 text-zinc-400 hover:text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                            title="Remover peça"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

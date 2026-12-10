@@ -24,16 +24,47 @@ import { HeroBanner } from './components/HeroBanner.tsx';
 import { ProductCatalog } from './components/ProductCatalog.tsx';
 import { CartDrawer } from './components/CartDrawer.tsx';
 import { Footer } from './components/Footer.tsx';
+import { FooterThemeGarland, SeasonalWelcomeBand } from './components/ThemeDecorations.tsx';
 import { resolveApiUrl } from './lib/apiUrl.ts';
 import {
   CHRISTMAS_GIFT_SKU,
   isChristmasGiftProductName,
   isDecemberPromotionActive,
 } from './lib/christmasGift.ts';
+import {
+  buildStoreThemeCssVars,
+  normalizeStoreThemeConfig,
+  type StoreThemeConfig,
+  type StoreThemeState,
+} from './lib/storeTheme.ts';
 
 const CART_STORAGE_KEY = 'wh_store_cart_v1';
 const FAVORITES_STORAGE_KEY = 'wh_store_favorites_v1';
 const CHRISTMAS_KIT_DISMISSED_KEY = 'wh_store_christmas_kit_dismissed_v1';
+const PUBLIC_THEME_CACHE_KEY = 'wh_store_public_theme_v1';
+
+const THEME_CSS_VAR_KEYS = [
+  '--wh-bar-bg',
+  '--wh-bar-text',
+  '--wh-hero-tint',
+  '--wh-accent',
+  '--wh-soft-bg',
+  '--wh-border-tint',
+] as const;
+
+function readCachedPublicTheme(): StoreThemeConfig | null {
+  try {
+    const raw = localStorage.getItem(PUBLIC_THEME_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoreThemeState;
+    if (parsed?.enabled && parsed.theme) {
+      return normalizeStoreThemeConfig(parsed.theme, parsed.prompt || '');
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function getInitialRoute(): 'catalog' | 'admin' {
   if (typeof window === 'undefined') return 'catalog';
@@ -66,6 +97,7 @@ function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
 
   const [showOnlyFavorites, setShowOnlyFavorites] = useState(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [activeTheme, setActiveTheme] = useState<StoreThemeConfig | null>(readCachedPublicTheme);
   const [christmasKit, setChristmasKit] = useState<Product | null>(null);
   const [christmasKitDismissed, setChristmasKitDismissed] = useState<boolean>(() => {
     try {
@@ -75,6 +107,7 @@ function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     }
   });
 
+  const storefrontRef = useRef<HTMLDivElement | null>(null);
   const settingsRef = useRef(settings);
   useEffect(() => {
     settingsRef.current = settings;
@@ -183,20 +216,73 @@ function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
     }
   }, []);
 
+  const syncPublicTheme = useCallback(async () => {
+    try {
+      const res = await fetch(resolveApiUrl('/api/public/theme'));
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) return;
+      const data = (await res.json()) as StoreThemeState;
+      const nextTheme =
+        data.enabled && data.theme ? normalizeStoreThemeConfig(data.theme, data.prompt || '') : null;
+      setActiveTheme(nextTheme);
+      try {
+        localStorage.setItem(
+          PUBLIC_THEME_CACHE_KEY,
+          JSON.stringify({ enabled: Boolean(nextTheme), prompt: data.prompt || '', theme: nextTheme })
+        );
+      } catch {
+        // Ignore storage error
+      }
+    } catch {
+      // Keep current cached theme on offline transient error
+    }
+  }, []);
+
   useEffect(() => {
     syncChristmasKit();
+    syncPublicTheme();
     const onFocusOrVisible = () => {
       if (document.visibilityState === 'visible') {
         syncChristmasKit();
+        syncPublicTheme();
+      }
+    };
+    const onThemeUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<StoreThemeState>).detail;
+      if (detail) {
+        const nextTheme =
+          detail.enabled && detail.theme
+            ? normalizeStoreThemeConfig(detail.theme, detail.prompt || '')
+            : null;
+        setActiveTheme(nextTheme);
+      } else {
+        syncPublicTheme();
       }
     };
     document.addEventListener('visibilitychange', onFocusOrVisible);
     window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('wh-store-theme-updated', onThemeUpdated);
     return () => {
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('wh-store-theme-updated', onThemeUpdated);
     };
-  }, [syncChristmasKit]);
+  }, [syncChristmasKit, syncPublicTheme]);
+
+  useEffect(() => {
+    const el = storefrontRef.current;
+    if (!el) return;
+    const vars = buildStoreThemeCssVars(activeTheme);
+    if (!vars) {
+      for (const key of THEME_CSS_VAR_KEYS) {
+        el.style.removeProperty(key);
+      }
+      return;
+    }
+    for (const [key, value] of Object.entries(vars)) {
+      el.style.setProperty(key, value);
+    }
+  }, [activeTheme]);
 
   useEffect(() => {
     let isMounted = true;
@@ -535,7 +621,10 @@ function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-white text-black selection:bg-neutral-200 selection:text-black">
+    <div
+      ref={storefrontRef}
+      className="min-h-screen flex flex-col bg-white text-black selection:bg-neutral-200 selection:text-black"
+    >
       {/* Sticky Header */}
       <Header
         cartCount={totalCartCount}
@@ -543,6 +632,7 @@ function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         onOpenCart={() => setIsCartOpen(true)}
         onOpenFavorites={handleOpenFavorites}
         whatsappNumber={settings.whatsappNumber}
+        activeTheme={activeTheme}
       />
 
       {/* Main Content */}
@@ -551,7 +641,11 @@ function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         <HeroBanner
           banner={settings.banner || INITIAL_STORE_SETTINGS.banner}
           onExploreClick={handleScrollToCatalog}
+          activeTheme={activeTheme}
         />
+
+        {/* Decorative Welcoming Seasonal Band (trees, gifts, ornaments, etc.) */}
+        {activeTheme && <SeasonalWelcomeBand theme={activeTheme} />}
 
         {/* Product Catalog */}
         <ProductCatalog
@@ -562,6 +656,7 @@ function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
           onToggleFavorite={handleToggleFavorite}
           showOnlyFavorites={showOnlyFavorites}
           onClearFavoritesFilter={() => setShowOnlyFavorites(false)}
+          activeTheme={activeTheme}
         />
       </main>
 
@@ -573,7 +668,11 @@ function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         onUpdateQuantity={handleUpdateQuantity}
         onClearCart={handleClearCart}
         whatsappNumber={settings.whatsappNumber}
+        activeTheme={activeTheme}
       />
+
+      {/* Footer Seasonal Garland */}
+      {activeTheme && <FooterThemeGarland theme={activeTheme} />}
 
       {/* Footer */}
       <Footer
@@ -581,6 +680,7 @@ function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         syncState={syncState}
         whatsappNumber={settings.whatsappNumber}
         onTriggerSync={handleForceSync}
+        activeTheme={activeTheme}
       />
     </div>
   );
