@@ -21,10 +21,13 @@ import {
   users,
 } from './src/db/schema.ts';
 import {
+  type SupabaseProductUpsertInput,
   type SupabaseStockUpdateInput,
   importMissingSupabaseProducts,
+  removeProductFromSupabase,
   syncCatalogAndPdfProducts,
   syncProductsStockToSupabase,
+  upsertProductToSupabase,
 } from './src/db/importRealData.ts';
 import { ensureInitialCatalogSeed, ensureSchemaExtensions } from './src/db/seed.ts';
 import {
@@ -285,6 +288,38 @@ async function syncVitrineStock(items: SupabaseStockUpdateInput[]): Promise<{ up
   } catch (err) {
     console.warn('[VitrineSync] Falha ao sincronizar estoque na vitrine Supabase:', err);
     return { updated: 0, skipped: items.length };
+  }
+}
+
+async function syncVitrineProductUpsert(
+  input: SupabaseProductUpsertInput
+): Promise<{ ok: boolean; productId?: string; error?: string }> {
+  try {
+    return await upsertProductToSupabase(input, getSupabaseServerApiKey());
+  } catch (err) {
+    console.warn('[VitrineSync] Falha ao publicar produto na vitrine Supabase:', err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Falha ao sincronizar produto na vitrine.',
+    };
+  }
+}
+
+async function syncVitrineProductRemove(input: {
+  sku?: string | null;
+  name?: string | null;
+  previousSku?: string | null;
+  previousName?: string | null;
+}): Promise<{ ok: boolean; removed: boolean; error?: string }> {
+  try {
+    return await removeProductFromSupabase(input, getSupabaseServerApiKey());
+  } catch (err) {
+    console.warn('[VitrineSync] Falha ao remover produto da vitrine Supabase:', err);
+    return {
+      ok: false,
+      removed: false,
+      error: err instanceof Error ? err.message : 'Falha ao remover produto da vitrine.',
+    };
   }
 }
 
@@ -2249,8 +2284,27 @@ app.post('/api/admin/products', requireAuth, requireRole(['admin', 'gerente', 'o
       return inserted;
     });
 
-    if (created.inCatalog || created.sku.startsWith('prod-')) {
-      await syncVitrineStock([
+    let vitrineSynced = false;
+    let vitrineError: string | undefined;
+    if (created.inCatalog) {
+      const vitrineRes = await syncVitrineProductUpsert({
+        sku: created.sku,
+        name: created.name,
+        description: created.description,
+        category: created.category,
+        imageUrl: created.imageUrl,
+        extraImages: parseJsonArray(created.extraImages),
+        videoUrl: created.videoUrl,
+        installmentsText: created.installmentsText,
+        salePrice: toNum(created.salePrice),
+        stockQty: created.stockQty,
+        inCatalog: created.inCatalog,
+        active: created.active,
+      });
+      vitrineSynced = vitrineRes.ok;
+      vitrineError = vitrineRes.error;
+    } else if (created.sku.startsWith('prod-')) {
+      const stockRes = await syncVitrineStock([
         {
           sku: created.sku,
           name: created.name,
@@ -2258,9 +2312,14 @@ app.post('/api/admin/products', requireAuth, requireRole(['admin', 'gerente', 'o
           stockQty: created.active ? created.stockQty : 0,
         },
       ]);
+      vitrineSynced = stockRes.updated > 0;
     }
 
-    res.status(201).json({ product: serializeProduct(created) });
+    res.status(201).json({
+      product: serializeProduct(created),
+      vitrineSynced,
+      ...(vitrineError ? { vitrineError } : {}),
+    });
   } catch (error: unknown) {
     console.error('Failed to create product:', error);
     res.status(500).json({ error: 'Erro ao cadastrar produto. Verifique se o SKU é único.' });
@@ -2322,18 +2381,47 @@ app.patch('/api/admin/products/:id', requireAuth, requireRole(['admin', 'gerente
       .where(eq(products.id, id))
       .returning();
 
-    if (updated.inCatalog || updated.sku.startsWith('prod-')) {
-      await syncVitrineStock([
-        {
-          sku: updated.sku,
-          name: updated.name,
-          inCatalog: updated.inCatalog,
-          stockQty: updated.active ? updated.stockQty : 0,
-        },
-      ]);
+    let vitrineSynced = false;
+    let vitrineRemoved = false;
+    let vitrineError: string | undefined;
+
+    if (updated.inCatalog) {
+      const vitrineRes = await syncVitrineProductUpsert({
+        sku: updated.sku,
+        name: updated.name,
+        description: updated.description,
+        category: updated.category,
+        imageUrl: updated.imageUrl,
+        extraImages: parseJsonArray(updated.extraImages),
+        videoUrl: updated.videoUrl,
+        installmentsText: updated.installmentsText,
+        salePrice: toNum(updated.salePrice),
+        stockQty: updated.stockQty,
+        inCatalog: updated.inCatalog,
+        active: updated.active,
+        previousSku: current.sku,
+        previousName: current.name,
+      });
+      vitrineSynced = vitrineRes.ok;
+      vitrineError = vitrineRes.error;
+    } else if (current.inCatalog || current.sku.startsWith('prod-')) {
+      const removeRes = await syncVitrineProductRemove({
+        sku: updated.sku,
+        name: updated.name,
+        previousSku: current.sku,
+        previousName: current.name,
+      });
+      vitrineRemoved = removeRes.removed;
+      vitrineSynced = removeRes.ok;
+      vitrineError = removeRes.error;
     }
 
-    res.json({ product: serializeProduct(updated) });
+    res.json({
+      product: serializeProduct(updated),
+      vitrineSynced,
+      vitrineRemoved,
+      ...(vitrineError ? { vitrineError } : {}),
+    });
   } catch (error) {
     console.error('Failed to update product:', error);
     res.status(500).json({ error: 'Erro ao atualizar produto.' });
@@ -2343,12 +2431,19 @@ app.patch('/api/admin/products/:id', requireAuth, requireRole(['admin', 'gerente
 app.delete('/api/admin/products/:id', requireAuth, requireRole(['admin', 'gerente']), async (req, res) => {
   try {
     const id = Number(req.params.id);
+    const [target] = await db.select().from(products).where(eq(products.id, id)).limit(1);
     const linked = await db.select().from(orderItems).where(eq(orderItems.productId, id)).limit(1);
     if (linked.length > 0) {
       await db.update(products).set({ active: false, inCatalog: false }).where(eq(products.id, id));
+      if (target && (target.inCatalog || target.sku.startsWith('prod-'))) {
+        await syncVitrineProductRemove({ sku: target.sku, name: target.name });
+      }
       return res.json({ deleted: false, archived: true });
     }
     await db.delete(products).where(eq(products.id, id));
+    if (target && (target.inCatalog || target.sku.startsWith('prod-'))) {
+      await syncVitrineProductRemove({ sku: target.sku, name: target.name });
+    }
     res.json({ deleted: true });
   } catch (error) {
     console.error('Failed to delete product:', error);
@@ -4799,12 +4894,22 @@ async function injectStorefrontHtmlMeta(html: string, reqPath: string): Promise<
       'Catálogo online e vitrine virtual sofisticada de joias, relógios e acessórios da WH Store com pedidos via WhatsApp.';
     let pageImage = '';
 
-    if (activeTheme) {
+    const lowerReqPath = reqPath.toLowerCase();
+    const isAdminHtmlPath =
+      lowerReqPath === '/admin' ||
+      lowerReqPath.startsWith('/admin/') ||
+      lowerReqPath === '/adm' ||
+      lowerReqPath.startsWith('/adm/');
+
+    if (isAdminHtmlPath) {
+      pageTitle = 'WH Store | Painel Administrativo';
+      pageDescription = 'Acesso restrito ao painel administrativo e gestão comercial da WH Store.';
+    } else if (activeTheme) {
       pageTitle = `WH STORE · ${activeTheme.themeTitle}`;
       pageDescription = `${activeTheme.greetingTitle} — ${activeTheme.greetingSubtitle}`;
     }
 
-    if (reqPath.toLowerCase().startsWith('/produto/')) {
+    if (!isAdminHtmlPath && lowerReqPath.startsWith('/produto/')) {
       const slug = decodeURIComponent(reqPath.slice('/produto/'.length).replace(/\/+$/, ''));
       const catalogProducts = await db.select().from(products).where(eq(products.active, true));
       const matched =
@@ -4893,7 +4998,7 @@ async function startServer() {
         throw err;
       });
 
-    app.get(['/', '/produto/*'], async (req, res, next) => {
+    app.get(['/', '/admin', '/admin/*', '/adm', '/adm/*', '/produto/*'], async (req, res, next) => {
       try {
         const vite = await viteReady;
         const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf-8');

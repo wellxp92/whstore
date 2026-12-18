@@ -6,6 +6,7 @@ import {
   TopProgressBar,
 } from '../../components/admin/MotionPrimitives.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useAdminAutoRefresh } from '../../hooks/useAdminAutoRefresh.ts';
 import {
   INVESTMENT_PAYMENT_METHODS,
   getDefaultCreditFirstBillMonth,
@@ -116,9 +117,11 @@ export function FinancialView() {
     });
   }, [isInvCredit, invAmount, invDate, invPaymentInfo, invInstallmentsCount, invStartMonth]);
 
-  const loadFinancial = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const loadFinancial = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const [finData, invData] = await Promise.all([
         apiFetch<{ summary: FinancialSummary; entries: FinancialEntryRecord[] }>(
@@ -131,20 +134,28 @@ export function FinancialView() {
         bankBalance: finData.summary.bankBalance ?? 0,
         cashBalance: finData.summary.cashBalance ?? 0,
       });
-      setBalanceInput(String(finData.summary.bankBalance ?? 0));
-      setCashBalanceInput(String(finData.summary.cashBalance ?? 0));
+      if (!silent) {
+        setBalanceInput(String(finData.summary.bankBalance ?? 0));
+        setCashBalanceInput(String(finData.summary.cashBalance ?? 0));
+      }
       setEntries(finData.entries);
       setInvestmentsData(invData);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar módulo financeiro.');
+      if (!silent) {
+        setError(err instanceof Error ? err.message : 'Erro ao carregar módulo financeiro.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [apiFetch, period]);
 
   useEffect(() => {
-    loadFinancial();
+    loadFinancial(false);
   }, [loadFinancial]);
+
+  useAdminAutoRefresh(() => loadFinancial(true));
 
   const supplierTotals = useMemo<SupplierTotalSummary[]>(() => {
     if (investmentsData.supplierTotals && investmentsData.supplierTotals.length > 0) {

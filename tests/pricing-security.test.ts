@@ -48,6 +48,7 @@ import {
 } from '../src/utils/productUrl.ts';
 import {
   DEFAULT_PUBLISHED_API_BASE_URL,
+  isLocalDevPreviewHost,
   isStaticSplitHost,
   sanitizeApiBaseUrl,
 } from '../src/lib/apiUrl.ts';
@@ -62,6 +63,16 @@ import {
   parseStoredThemeConfig,
   sanitizeHexColor,
 } from '../src/lib/storeTheme.ts';
+import {
+  isAdminRouteLocation,
+  resolveAppRouteFromLocation,
+} from '../src/utils/adminRoute.ts';
+import {
+  buildSupabaseVitrineProductPayload,
+  collectVitrineImageUrls,
+  normalizeVitrineNameKey,
+  slugifyVitrineCategory,
+} from '../src/lib/vitrineSync.ts';
 
 test('calculateSuggestedPrice applies 35% profit + R$ 10 operational + 5.1% fee accurately', () => {
   const res = calculateSuggestedPrice(100);
@@ -328,6 +339,11 @@ test('sanitizeApiBaseUrl accepts valid HTTPS or localhost URLs and rejects unsaf
   assert.equal(isStaticSplitHost('preview--whstore.netlify.app'), true);
   assert.equal(isStaticSplitHost('wh-store-cat-logo-gest-o-comercial.ai.studio'), false);
   assert.equal(
+    isLocalDevPreviewHost('ais-dev-ayqztpv2cqgqoc32vmkhrh-734119795849.us-west2.run.app'),
+    true
+  );
+  assert.equal(isLocalDevPreviewHost('wh-store-cat-logo-gest-o-comercial.ai.studio'), false);
+  assert.equal(
     sanitizeApiBaseUrl(DEFAULT_PUBLISHED_API_BASE_URL),
     'https://wh-store-cat-logo-gest-o-comercial.ai.studio'
   );
@@ -585,5 +601,65 @@ test('storeTheme clamps bright or neon colors to subtle, WCAG-readable storefron
   assert.equal(buildStoreThemeCssVars(null), undefined);
 });
 
+test('adminRoute resolves all admin links directly while keeping catalog links unchanged', () => {
+  assert.equal(resolveAppRouteFromLocation('/admin', '', ''), 'admin');
+  assert.equal(resolveAppRouteFromLocation('/admin/', '', ''), 'admin');
+  assert.equal(resolveAppRouteFromLocation('/adm', '', ''), 'admin');
+  assert.equal(resolveAppRouteFromLocation('/', '', '#admin'), 'admin');
+  assert.equal(resolveAppRouteFromLocation('/', '', '#/admin'), 'admin');
+  assert.equal(resolveAppRouteFromLocation('/', '', '#adm'), 'admin');
+  assert.equal(resolveAppRouteFromLocation('/', '?admin=1', ''), 'admin');
+  assert.equal(resolveAppRouteFromLocation('/', '?adm', ''), 'admin');
+  assert.equal(resolveAppRouteFromLocation('/', '?modo=admin', ''), 'admin');
 
+  // Public catalog links remain catalog
+  assert.equal(isAdminRouteLocation('/', '', ''), false);
+  assert.equal(resolveAppRouteFromLocation('/', '', '#catalogo'), 'catalog');
+  assert.equal(resolveAppRouteFromLocation('/produto/colar-prata-925', '', ''), 'catalog');
+  assert.equal(resolveAppRouteFromLocation('/', '?produto=prod-1', ''), 'catalog');
+  assert.equal(resolveAppRouteFromLocation('/', '?admin=0', ''), 'catalog');
+});
+
+test('vitrineSync builds valid Supabase payloads and deduplicates product images cleanly', () => {
+  assert.equal(normalizeVitrineNameKey('  Colar  Veneziána 925 '), 'colar veneziana 925');
+  assert.equal(slugifyVitrineCategory('Brincos & Argolas | Prata 925'), 'brincos-argolas-prata-925');
+
+  const images = collectVitrineImageUrls(' https://cdn.test/1.jpg ', [
+    'https://cdn.test/1.jpg',
+    'https://cdn.test/2.jpg',
+    '',
+  ]);
+  assert.deepEqual(images, ['https://cdn.test/1.jpg', 'https://cdn.test/2.jpg']);
+
+  const payload = buildSupabaseVitrineProductPayload('WH-PRA-999', 'cat-uuid-1', {
+    sku: 'WH-PRA-999',
+    name: 'Pulseira Elo Português',
+    description: 'Prata 925 legítima',
+    category: 'Pulseiras',
+    imageUrl: 'https://cdn.test/1.jpg',
+    salePrice: 150,
+    stockQty: 2,
+    inCatalog: true,
+    active: true,
+  });
+
+  assert.equal(payload.id, 'WH-PRA-999');
+  assert.equal(payload.name, 'Pulseira Elo Português');
+  assert.equal(payload.category_id, 'cat-uuid-1');
+  assert.equal(payload.category_name, 'Pulseiras');
+  assert.equal(payload.price, 150);
+  assert.equal(payload.installments, 'ou até 3x de R$ 50,00 sem juros');
+  assert.equal(payload.in_stock, true);
+
+  const outOfStockPayload = buildSupabaseVitrineProductPayload('WH-PRA-999', null, {
+    sku: 'WH-PRA-999',
+    name: 'Pulseira Elo Português',
+    category: 'Pulseiras',
+    salePrice: 150,
+    stockQty: 0,
+    inCatalog: true,
+    active: true,
+  });
+  assert.equal(outOfStockPayload.in_stock, false);
+});
 

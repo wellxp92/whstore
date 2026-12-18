@@ -11,6 +11,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { getActiveServerSummary } from '../../lib/apiUrl.ts';
 import {
   normalizeStoreThemeConfig,
   type StoreThemeConfig,
@@ -45,6 +46,10 @@ interface StoreThemePanelProps {
 
 function getCustomerShareUrl(): string {
   if (typeof window === 'undefined') return '';
+  const summary = getActiveServerSummary();
+  if (summary.apiBaseUrl) {
+    return `${summary.apiBaseUrl}/#catalogo`;
+  }
   const origin = window.location.origin;
   if (origin.includes('://ais-dev-')) {
     return `${origin.replace('://ais-dev-', '://ais-pre-')}/#catalogo`;

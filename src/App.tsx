@@ -26,6 +26,7 @@ import { CartDrawer } from './components/CartDrawer.tsx';
 import { Footer } from './components/Footer.tsx';
 import { FooterThemeGarland, SeasonalWelcomeBand } from './components/ThemeDecorations.tsx';
 import { resolveApiUrl } from './lib/apiUrl.ts';
+import { resolveAppRouteFromLocation } from './utils/adminRoute.ts';
 import {
   CHRISTMAS_GIFT_SKU,
   isChristmasGiftProductName,
@@ -68,9 +69,11 @@ function readCachedPublicTheme(): StoreThemeConfig | null {
 
 function getInitialRoute(): 'catalog' | 'admin' {
   if (typeof window === 'undefined') return 'catalog';
-  return window.location.hash.startsWith('#admin') || window.location.pathname.startsWith('/admin')
-    ? 'admin'
-    : 'catalog';
+  return resolveAppRouteFromLocation(
+    window.location.pathname,
+    window.location.search,
+    window.location.hash
+  );
 }
 
 function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
@@ -366,7 +369,7 @@ function PublicStorefront({ onOpenAdmin }: { onOpenAdmin: () => void }) {
               list
                 .map(
                   (p) =>
-                    `${p.id}:${p.inStock !== false ? 1 : 0}:${p.price}:${p.name}:${p.category}`
+                    `${p.id}:${p.inStock !== false ? 1 : 0}:${p.price}:${p.name}:${p.category}:${p.image || ''}`
                 )
                 .join('|');
 
@@ -701,11 +704,38 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (route === 'admin') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      if (document.documentElement) document.documentElement.scrollTop = 0;
+      if (document.body) document.body.scrollTop = 0;
+    }
+  }, [route]);
+
   const navigate = (target: 'catalog' | 'admin') => {
-    if (window.location.pathname.toLowerCase().startsWith('/produto/')) {
-      window.history.replaceState({}, '', target === 'admin' ? '/#admin' : '/#catalogo');
+    if (target === 'admin') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      if (window.location.pathname.toLowerCase().startsWith('/produto/')) {
+        window.history.replaceState({}, '', '/#admin');
+      } else {
+        window.location.hash = '#admin';
+      }
     } else {
-      window.location.hash = target === 'admin' ? '#admin' : '#catalogo';
+      const lowerPath = window.location.pathname.toLowerCase();
+      if (
+        lowerPath.startsWith('/produto/') ||
+        lowerPath === '/admin' ||
+        lowerPath.startsWith('/admin/') ||
+        lowerPath === '/adm' ||
+        lowerPath.startsWith('/adm/') ||
+        window.location.search.toLowerCase().includes('admin') ||
+        window.location.search.toLowerCase().includes('adm')
+      ) {
+        window.history.replaceState({}, '', '/#catalogo');
+      } else {
+        window.location.hash = '#catalogo';
+      }
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     }
     setRoute(target);
   };

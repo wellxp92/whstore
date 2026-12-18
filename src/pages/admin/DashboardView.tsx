@@ -7,6 +7,7 @@ import {
   TopProgressBar,
 } from '../../components/admin/MotionPrimitives.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useAdminAutoRefresh } from '../../hooks/useAdminAutoRefresh.ts';
 import type { DashboardMetrics } from '../../types/wh.ts';
 import {
   formatBRL,
@@ -36,22 +37,30 @@ export function DashboardView({ onNavigateOrders, onNavigateStock }: DashboardVi
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const reduced = useReducedMotion();
 
-  const loadMetrics = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const loadMetrics = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const data = await apiFetch<DashboardMetrics>(`/api/admin/dashboard?period=${period}`);
       setMetrics(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar dashboard.');
+      if (!silent) {
+        setError(err instanceof Error ? err.message : 'Erro ao carregar dashboard.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [apiFetch, period]);
 
   useEffect(() => {
-    loadMetrics();
+    loadMetrics(false);
   }, [loadMetrics]);
+
+  useAdminAutoRefresh(() => loadMetrics(true));
 
   const salesSeries = Array.isArray(metrics?.salesSeries) ? metrics.salesSeries : [];
   const monthlySales = Array.isArray(metrics?.monthlySales) ? metrics.monthlySales : [];
@@ -101,7 +110,7 @@ export function DashboardView({ onNavigateOrders, onNavigateStock }: DashboardVi
 
           <button
             type="button"
-            onClick={loadMetrics}
+            onClick={() => loadMetrics(false)}
             className="p-2 rounded-lg border border-zinc-200 bg-white text-zinc-600 hover:text-zinc-950 cursor-pointer shrink-0"
             aria-label="Atualizar indicadores"
           >

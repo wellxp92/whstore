@@ -1,11 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  Check,
   CheckCircle2,
+  Cloud,
+  Copy,
   Eye,
   EyeOff,
+  Link2,
   Mail,
   Plus,
+  RefreshCw,
   ScanFace,
   ShieldCheck,
   Smartphone,
@@ -18,6 +23,12 @@ import {
 } from '../../components/admin/MotionPrimitives.tsx';
 import { StoreThemePanel } from '../../components/admin/StoreThemePanel.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
+import {
+  DEFAULT_PUBLISHED_API_BASE_URL,
+  clearCustomApiBaseUrl,
+  getActiveServerSummary,
+  setCustomApiBaseUrl,
+} from '../../lib/apiUrl.ts';
 import { registerDeviceBiometricCredential } from '../../lib/deviceIdentity.ts';
 import type {
   AdminSecurityState,
@@ -28,7 +39,8 @@ import type {
 import { formatDateBR } from '../../utils/format.ts';
 
 export function SettingsView() {
-  const { apiFetch, dbUser, deviceId, refreshAdminStatus } = useAuth();
+  const { apiFetch, dbUser, deviceId, refreshAdminStatus, logout } = useAuth();
+  const serverInfo = getActiveServerSummary();
 
   const [storeName, setStoreName] = useState('WH Store');
   const [whatsappNumber, setWhatsappNumber] = useState('');
@@ -45,8 +57,21 @@ export function SettingsView() {
   const [savingEmails, setSavingEmails] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [deviceBusy, setDeviceBusy] = useState(false);
+  const [copiedLink, setCopiedLink] = useState<'admin' | 'catalog' | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const handleCopyAccessLink = async (kind: 'admin' | 'catalog', url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(kind);
+      window.setTimeout(() => {
+        setCopiedLink((prev) => (prev === kind ? null : prev));
+      }, 2500);
+    } catch {
+      setMessage(`Link: ${url}`);
+    }
+  };
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -261,6 +286,142 @@ export function SettingsView() {
         <SettingsSkeleton />
       ) : (
         <>
+          {/* 0. Banco de Dados & Sincronização na Nuvem */}
+          <FadeInItem delay={0.01}>
+            <div className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Cloud className="h-4 w-4 text-amber-600 shrink-0" />
+                  <h2 className="text-sm sm:text-base font-semibold text-zinc-950">
+                    Banco em Nuvem &amp; Sincronização entre Celulares
+                  </h2>
+                </div>
+                <span className="px-2.5 py-1 rounded-md bg-zinc-100 border border-zinc-200 text-[11px] font-mono text-zinc-700 w-fit">
+                  {serverInfo.activeOrigin.replace(/^https?:\/\//, '')}
+                </span>
+              </div>
+
+              <p className="text-xs text-zinc-600 leading-relaxed">
+                As vendas, estoque, clientes e financeiro são gravados no banco de dados PostgreSQL do servidor acima — nunca ficam presos só na memória local do celular. Para que todos os aparelhos vejam exatamente os mesmos dados, eles precisam estar conectados ao mesmo servidor.
+              </p>
+
+              {serverInfo.isLocalDevPreview && !serverInfo.isConnectedToPublishedCloud && (
+                <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 space-y-2.5">
+                  <p className="text-xs text-amber-950 leading-relaxed">
+                    <strong>Por que este painel pode estar desatualizado em relação ao celular:</strong>{' '}
+                    você está vendo o banco de prévia/desenvolvimento, enquanto seus celulares no link publicado estão salvando em{' '}
+                    <span className="font-mono font-semibold">wh-store-cat-logo-gest-o-comercial.ai.studio</span>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setCustomApiBaseUrl(DEFAULT_PUBLISHED_API_BASE_URL);
+                      await logout();
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-zinc-950 text-white text-xs font-semibold hover:bg-zinc-800 cursor-pointer transition-colors"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Conectar este Painel ao Servidor dos Celulares
+                  </button>
+                </div>
+              )}
+
+              {serverInfo.isCustom && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-xs text-emerald-700 font-medium">
+                    Conectado diretamente ao servidor remoto selecionado.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      clearCustomApiBaseUrl();
+                      await logout();
+                    }}
+                    className="text-xs font-medium text-zinc-600 hover:text-zinc-950 underline cursor-pointer"
+                  >
+                    Voltar para o servidor padrão deste link
+                  </button>
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-zinc-100 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-lg bg-zinc-50 border border-zinc-200/80 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-900">
+                      <Link2 className="h-3.5 w-3.5 text-amber-600" />
+                      Link Direto do Painel Admin
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyAccessLink(
+                          'admin',
+                          `${serverInfo.activeOrigin.replace(/\/+$/, '')}/admin`
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-950 text-white text-[10px] font-semibold hover:bg-zinc-800 cursor-pointer"
+                    >
+                      {copiedLink === 'admin' ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" />
+                          Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          Copiar
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-[11px] font-mono text-zinc-600 break-all">
+                    {serverInfo.activeOrigin.replace(/\/+$/, '')}/admin
+                  </p>
+                  <p className="text-[10px] text-zinc-500">
+                    Abre direto na tela de login do administrador sem passar pela vitrine.
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-lg bg-zinc-50 border border-zinc-200/80 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-900">
+                      <Link2 className="h-3.5 w-3.5 text-zinc-600" />
+                      Link do Catálogo Público
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyAccessLink(
+                          'catalog',
+                          `${serverInfo.currentOrigin.replace(/\/+$/, '')}/`
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-zinc-300 bg-white text-zinc-900 text-[10px] font-semibold hover:bg-zinc-100 cursor-pointer"
+                    >
+                      {copiedLink === 'catalog' ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-600" />
+                          Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          Copiar
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-[11px] font-mono text-zinc-600 break-all">
+                    {serverInfo.currentOrigin.replace(/\/+$/, '')}/
+                  </p>
+                  <p className="text-[10px] text-zinc-500">
+                    Link normal da vitrine para enviar aos clientes.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </FadeInItem>
+
           {/* 1. Lista de E-mails com Permissão */}
           <FadeInItem delay={0.02}>
             <div className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-4">

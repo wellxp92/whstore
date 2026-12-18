@@ -81,3 +81,38 @@ export function resolveApiUrl(path: string): string {
   return base ? `${base}${path}` : path;
 }
 
+export function isLocalDevPreviewHost(hostname: string): boolean {
+  const host = String(hostname || '').trim().toLowerCase();
+  return host.startsWith('ais-dev-') || host === 'localhost' || host === '127.0.0.1';
+}
+
+export interface ActiveServerSummary {
+  apiBaseUrl: string;
+  customBaseUrl: string;
+  currentOrigin: string;
+  activeOrigin: string;
+  isCustom: boolean;
+  isSplitHost: boolean;
+  isLocalDevPreview: boolean;
+  isConnectedToPublishedCloud: boolean;
+}
+
+export function getActiveServerSummary(): ActiveServerSummary {
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const customBaseUrl = getCustomApiBaseUrl();
+  const apiBaseUrl = getApiBaseUrl();
+  const activeOrigin = apiBaseUrl || currentOrigin;
+  return {
+    apiBaseUrl,
+    customBaseUrl,
+    currentOrigin,
+    activeOrigin,
+    isCustom: Boolean(customBaseUrl),
+    isSplitHost: isStaticSplitHost(hostname),
+    isLocalDevPreview: isLocalDevPreviewHost(hostname),
+    isConnectedToPublishedCloud: activeOrigin === DEFAULT_PUBLISHED_API_BASE_URL,
+  };
+}
+
+

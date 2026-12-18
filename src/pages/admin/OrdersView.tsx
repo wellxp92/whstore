@@ -7,6 +7,7 @@ import {
 } from '../../components/admin/MotionPrimitives.tsx';
 import { ProductSearchSelect } from '../../components/admin/ProductSearchSelect.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useAdminAutoRefresh } from '../../hooks/useAdminAutoRefresh.ts';
 import { isChristmasGiftProductName } from '../../lib/christmasGift.ts';
 import {
   CREDIT_CARD_INSTALLMENT_RATES,
@@ -210,9 +211,11 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
     );
   }, [initialStatusFilter]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const [ordersData, productsData, customersData] = await Promise.all([
         apiFetch<{ orders: OrderRecord[] }>(
@@ -227,15 +230,21 @@ export function OrdersView({ initialStatusFilter = 'all' }: OrdersViewProps) {
       setProducts(productsData.products);
       setCustomersList(customersData.customers || []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar pedidos.');
+      if (!silent) {
+        setError(err instanceof Error ? err.message : 'Erro ao carregar pedidos.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [apiFetch, statusFilter, monthFilter, search]);
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, [loadData]);
+
+  useAdminAutoRefresh(() => loadData(true));
 
   const customerSuggestions = useMemo(() => {
     const q = newCustomerName.trim().toLowerCase();

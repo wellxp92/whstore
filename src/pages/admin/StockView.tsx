@@ -19,6 +19,7 @@ import {
   TopProgressBar,
 } from '../../components/admin/MotionPrimitives.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useAdminAutoRefresh } from '../../hooks/useAdminAutoRefresh.ts';
 import { calculateSuggestedPrice } from '../../lib/pricing.ts';
 import { fetchCategoriesFromSupabase } from '../../services/categories.ts';
 import { prepareOptimizedImageUrl, validateImageFile } from '../../services/mediaTools.ts';
@@ -104,9 +105,11 @@ export function StockView() {
   const [savingProduct, setSavingProduct] = useState(false);
   const [productFormError, setProductFormError] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const [prodRes, movRes, sbCats] = await Promise.all([
         apiFetch<{ products: ProductRecord[] }>('/api/admin/products'),
@@ -122,15 +125,21 @@ export function StockView() {
         setProductId(prodRes.products[0].id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar estoque.');
+      if (!silent) {
+        setError(err instanceof Error ? err.message : 'Erro ao carregar estoque.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [apiFetch, productId]);
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, [loadData]);
+
+  useAdminAutoRefresh(() => loadData(true));
 
   const handleSyncCatalog = async () => {
     setSyncing(true);
@@ -140,6 +149,7 @@ export function StockView() {
       const res = await apiFetch<{
         importedFromSupabase: number;
         supabaseOutOfStockSynced?: number;
+        pushedToSupabase?: number;
         products: ProductRecord[];
       }>('/api/admin/products/sync-catalog', { method: 'POST' });
       setProducts(res.products);
@@ -147,8 +157,12 @@ export function StockView() {
         res.supabaseOutOfStockSynced && res.supabaseOutOfStockSynced > 0
           ? ` · ${res.supabaseOutOfStockSynced} marcado(s) como Esgotado na vitrine.`
           : '';
+      const pushNote =
+        res.pushedToSupabase && res.pushedToSupabase > 0
+          ? ` · ${res.pushedToSupabase} novo(s) item(ns) do estoque publicado(s) na vitrine.`
+          : '';
       setSyncMessage(
-        `${res.importedFromSupabase} peças da vitrine Supabase sincronizadas no estoque${outSyncNote}`
+        `${res.importedFromSupabase} peças da vitrine Supabase sincronizadas no estoque${outSyncNote}${pushNote}`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao sincronizar catálogo.');
@@ -351,6 +365,7 @@ export function StockView() {
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     setProductFormError(null);
+    setSyncMessage(null);
     setSavingProduct(true);
     try {
       const numericCost = Number(costPrice);
@@ -370,19 +385,42 @@ export function StockView() {
         inCatalog,
         active,
       };
-      if (editing) {
-        await apiFetch(`/api/admin/products/${editing.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        });
-      } else {
-        await apiFetch('/api/admin/products', {
-          method: 'POST',
-          body: JSON.stringify({ ...payload, stockQty: Number(stockQty) }),
-        });
-      }
+      const saveRes = editing
+        ? await apiFetch<{
+            product: ProductRecord;
+            vitrineSynced?: boolean;
+            vitrineRemoved?: boolean;
+            vitrineError?: string;
+          }>(`/api/admin/products/${editing.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          })
+        : await apiFetch<{
+            product: ProductRecord;
+            vitrineSynced?: boolean;
+            vitrineError?: string;
+          }>('/api/admin/products', {
+            method: 'POST',
+            body: JSON.stringify({ ...payload, stockQty: Number(stockQty) }),
+          });
       setProductModalOpen(false);
       await loadData();
+      if (inCatalog) {
+        if (saveRes.vitrineSynced) {
+          setSyncMessage(
+            `"${saveRes.product.name}" salvo no estoque e publicado automaticamente na vitrine pública!`
+          );
+        } else {
+          setError(
+            saveRes.vitrineError ||
+              `"${saveRes.product.name}" salvo no estoque, mas houve falha ao publicar na vitrine pública.`
+          );
+        }
+      } else if ('vitrineRemoved' in saveRes && saveRes.vitrineRemoved) {
+        setSyncMessage(`"${saveRes.product.name}" salvo apenas no estoque e removido da vitrine pública.`);
+      } else {
+        setSyncMessage(`"${saveRes.product.name}" salvo no estoque.`);
+      }
     } catch (err) {
       setProductFormError(err instanceof Error ? err.message : 'Erro ao salvar produto.');
     } finally {
@@ -396,6 +434,7 @@ export function StockView() {
       await apiFetch(`/api/admin/products/${id}`, { method: 'DELETE' });
       setProductModalOpen(false);
       await loadData();
+      setSyncMessage('Produto removido do estoque e da vitrine.');
     } catch (err) {
       setProductFormError(err instanceof Error ? err.message : 'Erro ao excluir produto.');
     } finally {
@@ -1325,7 +1364,7 @@ export function StockView() {
                   checked={inCatalog}
                   onChange={(e) => setInCatalog(e.target.checked)}
                 />
-                Sincronizado Vitrine
+                Exibir na Vitrine (Catálogo Público)
               </label>
               <label className="flex items-center gap-2 font-medium text-zinc-800 cursor-pointer">
                 <input

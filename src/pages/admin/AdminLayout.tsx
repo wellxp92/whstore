@@ -8,6 +8,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  RefreshCw,
   Settings,
   ShoppingBag,
   Sparkles,
@@ -28,7 +29,13 @@ import {
 } from '../../components/admin/MotionPrimitives.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTheme } from '../../context/ThemeContext.tsx';
-import { resolveApiUrl } from '../../lib/apiUrl.ts';
+import { triggerAdminSyncNow } from '../../hooks/useAdminAutoRefresh.ts';
+import {
+  DEFAULT_PUBLISHED_API_BASE_URL,
+  getActiveServerSummary,
+  resolveApiUrl,
+  setCustomApiBaseUrl,
+} from '../../lib/apiUrl.ts';
 import type { StoreThemeState } from '../../lib/storeTheme.ts';
 import { AdminLogin } from './AdminLogin.tsx';
 
@@ -132,6 +139,9 @@ export function AdminLayout({ onBackToCatalog }: AdminLayoutProps) {
   const [ordersFilter, setOrdersFilter] = useState<string>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [storeThemeState, setStoreThemeState] = useState<StoreThemeState | null>(null);
+  const [syncSpinning, setSyncSpinning] = useState(false);
+  const [dismissDevBanner, setDismissDevBanner] = useState(false);
+  const serverInfo = getActiveServerSummary();
   const reduced = useReducedMotion();
 
   useEffect(() => {
@@ -375,6 +385,21 @@ export function AdminLayout({ onBackToCatalog }: AdminLayoutProps) {
             )}
             <button
               type="button"
+              onClick={() => {
+                setSyncSpinning(true);
+                triggerAdminSyncNow();
+                window.setTimeout(() => setSyncSpinning(false), 650);
+              }}
+              title="Atualizar dados agora"
+              aria-label="Atualizar dados agora"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px] sm:text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${syncSpinning ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Atualizar</span>
+            </button>
+
+            <button
+              type="button"
               onClick={toggleTheme}
               title={isDark ? 'Ativar modo claro' : 'Ativar modo escuro'}
               aria-label={isDark ? 'Ativar modo claro' : 'Ativar modo escuro'}
@@ -398,7 +423,35 @@ export function AdminLayout({ onBackToCatalog }: AdminLayoutProps) {
           </div>
         </header>
 
-        <main className="flex-1 min-w-0 p-3 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 min-w-0 p-3 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-4">
+          {serverInfo.isLocalDevPreview && !serverInfo.isConnectedToPublishedCloud && !dismissDevBanner && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-950">
+              <p className="leading-relaxed">
+                <strong>Ambiente de prévia:</strong> este painel está mostrando o banco local de testes. Para ver os lançamentos feitos nos celulares (servidor publicado), conecte ao servidor oficial.
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setCustomApiBaseUrl(DEFAULT_PUBLISHED_API_BASE_URL);
+                    await logout();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-zinc-950 text-white font-semibold hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
+                >
+                  Conectar ao Servidor dos Celulares
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissDevBanner(true)}
+                  aria-label="Fechar aviso"
+                  className="p-1 text-amber-800 hover:text-zinc-950 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           <AdminErrorBoundary resetKey={activeTab} onBackToCatalog={onBackToCatalog}>
             <Suspense fallback={renderSkeletonForTab(activeTab)}>
               <AnimatePresence mode="wait">

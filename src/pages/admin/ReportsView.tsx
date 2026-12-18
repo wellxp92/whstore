@@ -5,6 +5,7 @@ import {
   TopProgressBar,
 } from '../../components/admin/MotionPrimitives.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useAdminAutoRefresh } from '../../hooks/useAdminAutoRefresh.ts';
 import type {
   FinancialEntryRecord,
   InvestmentRecord,
@@ -119,24 +120,32 @@ export function ReportsView() {
   const [exportingFull, setExportingFull] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadReports = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const loadReports = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const res = await apiFetch<ReportsResponse>(
         `/api/admin/reports?start=${startDate}&end=${endDate}`
       );
       setData(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao gerar relatórios.');
+      if (!silent) {
+        setError(err instanceof Error ? err.message : 'Erro ao gerar relatórios.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [apiFetch, startDate, endDate]);
 
   useEffect(() => {
-    loadReports();
+    loadReports(false);
   }, [loadReports]);
+
+  useAdminAutoRefresh(() => loadReports(true));
 
   const handleExportSalesCSV = () => {
     if (!data) return;

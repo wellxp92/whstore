@@ -7,6 +7,7 @@ import {
   TopProgressBar,
 } from '../../components/admin/MotionPrimitives.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useAdminAutoRefresh } from '../../hooks/useAdminAutoRefresh.ts';
 import type { CustomerSummaryRecord, OrderRecord } from '../../types/wh.ts';
 import {
   formatBRL,
@@ -35,22 +36,30 @@ export function CustomersView() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
 
-  const loadCustomers = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const loadCustomers = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const data = await apiFetch<{ customers: CustomerSummaryRecord[] }>('/api/admin/customers');
       setCustomers(data.customers);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar clientes.');
+      if (!silent) {
+        setError(err instanceof Error ? err.message : 'Erro ao carregar clientes.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [apiFetch]);
 
   useEffect(() => {
-    loadCustomers();
+    loadCustomers(false);
   }, [loadCustomers]);
+
+  useAdminAutoRefresh(() => loadCustomers(true));
 
   const openCustomerHistory = async (cust: CustomerSummaryRecord) => {
     setSelectedCustomer(cust);

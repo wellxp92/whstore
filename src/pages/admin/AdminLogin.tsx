@@ -15,7 +15,9 @@ import { motion, useReducedMotion } from 'motion/react';
 import { SkeletonBlock, TopProgressBar } from '../../components/admin/MotionPrimitives.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
+  DEFAULT_PUBLISHED_API_BASE_URL,
   clearCustomApiBaseUrl,
+  getActiveServerSummary,
   getApiBaseUrl,
   getCustomApiBaseUrl,
   setCustomApiBaseUrl,
@@ -47,10 +49,12 @@ export function AdminLogin({ onBackToCatalog }: AdminLoginProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [connectingServer, setConnectingServer] = useState(false);
-  const [serverUrlInput, setServerUrlInput] = useState(() => getApiBaseUrl());
+  const [showServerSwitcher, setShowServerSwitcher] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(() => getApiBaseUrl() || DEFAULT_PUBLISHED_API_BASE_URL);
   const [hasCustomServer, setHasCustomServer] = useState(() => Boolean(getCustomApiBaseUrl()));
   const [localError, setLocalError] = useState<string | null>(null);
 
+  const serverSummary = getActiveServerSummary();
   const isConfigured = adminStatus?.hasPasswordConfigured ?? true;
   const maxDevices = adminStatus?.maxDevices ?? 3;
   const deviceCount = adminStatus?.deviceCount ?? 0;
@@ -132,6 +136,28 @@ export function AdminLogin({ onBackToCatalog }: AdminLoginProps) {
         setLocalError(
           'Não foi possível conectar ao servidor neste endereço. Verifique se a URL do app publicado está correta e online.'
         );
+      } else {
+        setShowServerSwitcher(false);
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Endereço do servidor inválido.');
+    } finally {
+      setConnectingServer(false);
+    }
+  };
+
+  const handleConnectPublishedServer = async () => {
+    setLocalError(null);
+    setConnectingServer(true);
+    try {
+      const saved = setCustomApiBaseUrl(DEFAULT_PUBLISHED_API_BASE_URL);
+      setServerUrlInput(saved);
+      setHasCustomServer(true);
+      const ok = await refreshAdminStatus();
+      if (!ok) {
+        setLocalError('Não foi possível conectar ao servidor publicado agora.');
+      } else {
+        setShowServerSwitcher(false);
       }
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Endereço do servidor inválido.');
@@ -143,18 +169,19 @@ export function AdminLogin({ onBackToCatalog }: AdminLoginProps) {
   const handleResetServer = async () => {
     setLocalError(null);
     clearCustomApiBaseUrl();
-    setServerUrlInput(getApiBaseUrl());
+    setServerUrlInput(getApiBaseUrl() || DEFAULT_PUBLISHED_API_BASE_URL);
     setHasCustomServer(false);
     setConnectingServer(true);
     await refreshAdminStatus();
     setConnectingServer(false);
+    setShowServerSwitcher(false);
   };
 
   const displayError = localError || authError;
   const isOfflineStatic = backendAvailable === false;
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col justify-between pb-14 sm:pb-0">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col pb-12">
       <div className="fixed top-0 left-0 right-0 z-30">
         <TopProgressBar active={loading || submitting || connectingServer} />
       </div>
@@ -177,7 +204,7 @@ export function AdminLogin({ onBackToCatalog }: AdminLoginProps) {
         initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: reduced ? 0.1 : 0.28, ease: [0.22, 1, 0.36, 1] }}
-        className="max-w-md w-full mx-auto px-3 sm:px-4"
+        className="max-w-md w-full mx-auto px-3 sm:px-4 pt-2 sm:pt-8"
       >
         <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 sm:p-8 space-y-5 sm:space-y-6 shadow-2xl">
           <div className="space-y-1.5 sm:space-y-2">
@@ -419,23 +446,83 @@ export function AdminLogin({ onBackToCatalog }: AdminLoginProps) {
             </>
           )}
 
-          <div className="pt-4 border-t border-zinc-800 text-xs text-zinc-400 flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5">
-              <Smartphone className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-              {isOfflineStatic || !adminStatus
-                ? 'Aguardando conexão segura'
-                : adminStatus.currentDeviceAuthorized
-                  ? `Aparelho reconhecido (Slot ${adminStatus.currentDeviceSlot} de ${maxDevices})`
-                  : `${deviceCount} de ${maxDevices} aparelhos vinculados`}
-            </span>
-            {!isOfflineStatic && (
-              <span className="text-zinc-500">Mesma senha em qualquer link</span>
+          <div className="pt-4 border-t border-zinc-800 space-y-2.5 text-xs text-zinc-400">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5">
+                <Smartphone className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                {isOfflineStatic || !adminStatus
+                  ? 'Aguardando conexão segura'
+                  : adminStatus.currentDeviceAuthorized
+                    ? `Aparelho reconhecido (Slot ${adminStatus.currentDeviceSlot} de ${maxDevices})`
+                    : `${deviceCount} de ${maxDevices} aparelhos vinculados`}
+              </span>
+              {!isOfflineStatic && (
+                <button
+                  type="button"
+                  onClick={() => setShowServerSwitcher((v) => !v)}
+                  className="text-[11px] text-amber-300/90 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+                >
+                  {showServerSwitcher ? 'Ocultar servidor' : 'Trocar servidor'}
+                </button>
+              )}
+            </div>
+
+            {!isOfflineStatic && serverSummary.isLocalDevPreview && !serverSummary.isConnectedToPublishedCloud && (
+              <div className="p-2.5 rounded-lg bg-zinc-950/90 border border-zinc-800 space-y-2">
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
+                  Você está na prévia local. Seus celulares no link publicado salvam em{' '}
+                  <span className="text-zinc-200 font-mono">wh-store-cat-logo-gest-o-comercial.ai.studio</span>.
+                </p>
+                <button
+                  type="button"
+                  disabled={connectingServer}
+                  onClick={handleConnectPublishedServer}
+                  className="w-full py-1.5 px-3 rounded-md bg-amber-400/15 border border-amber-400/40 text-amber-200 text-[11px] font-medium hover:bg-amber-400/25 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {connectingServer ? 'Conectando...' : 'Conectar ao Servidor dos Celulares'}
+                </button>
+              </div>
+            )}
+
+            {!isOfflineStatic && showServerSwitcher && (
+              <form onSubmit={handleConnectServer} className="p-2.5 rounded-lg bg-zinc-950 border border-zinc-800 space-y-2">
+                <label className="block text-[11px] text-zinc-400">
+                  Servidor conectado: <span className="text-zinc-200 font-mono">{serverSummary.activeOrigin}</span>
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="url"
+                    required
+                    value={serverUrlInput}
+                    onChange={(e) => setServerUrlInput(e.target.value)}
+                    placeholder="https://wh-store-cat-logo-gest-o-comercial.ai.studio"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-zinc-900 border border-zinc-700 text-xs text-white focus:outline-none focus:border-amber-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={connectingServer}
+                    className="px-3 py-1.5 rounded-md bg-white text-zinc-950 text-[11px] font-semibold hover:bg-zinc-200 cursor-pointer shrink-0 disabled:opacity-60"
+                  >
+                    Conectar
+                  </button>
+                </div>
+                {hasCustomServer && (
+                  <button
+                    type="button"
+                    onClick={handleResetServer}
+                    disabled={connectingServer}
+                    className="text-[11px] text-zinc-400 hover:text-white underline cursor-pointer"
+                  >
+                    Voltar para o servidor padrão deste endereço
+                  </button>
+                )}
+              </form>
             )}
           </div>
         </div>
       </motion.div>
 
-      <div className="max-w-6xl w-full mx-auto text-center text-xs text-zinc-600 p-6 pb-8">
+      <div className="max-w-6xl w-full mx-auto text-center text-xs text-zinc-600 p-6 pt-8 mt-auto">
         WH Store · Prata 925, Banho Ouro 18k &amp; Relógios
       </div>
     </div>

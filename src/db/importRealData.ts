@@ -4,6 +4,13 @@ import {
   CHRISTMAS_GIFT_SKU,
   isChristmasGiftProductName,
 } from '../lib/christmasGift.ts';
+import {
+  buildSupabaseVitrineProductPayload,
+  collectVitrineImageUrls,
+  normalizeVitrineNameKey,
+  slugifyVitrineCategory,
+  type VitrineSyncProductInput,
+} from '../lib/vitrineSync.ts';
 import { db } from './index.ts';
 import {
   customers,
@@ -601,13 +608,290 @@ export interface SupabaseStockUpdateInput {
   stockQty: number;
 }
 
-function normalizeProductNameKey(name: string | null | undefined): string {
-  return (name || '')
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\s+/g, ' ');
+export interface SupabaseProductUpsertInput extends VitrineSyncProductInput {
+  previousSku?: string | null;
+  previousName?: string | null;
+}
+
+function generateUuidV4Server(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function parseExtraImagesJsonServer(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+async function resolveSupabaseCategoryId(
+  categoryName: string,
+  key: string
+): Promise<string | null> {
+  const cleanName = (categoryName || '').trim() || 'Joias';
+  const slug = slugifyVitrineCategory(cleanName);
+  const normTarget = normalizeVitrineNameKey(cleanName);
+
+  try {
+    const listResp = await fetch(`${SUPABASE_REST_URL}/categories?select=id,name,slug`, {
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+      },
+    });
+    if (listResp.ok) {
+      const cats = (await listResp.json()) as Array<{
+        id: string;
+        name: string;
+        slug?: string | null;
+      }>;
+      if (Array.isArray(cats)) {
+        const matched = cats.find(
+          (c) =>
+            normalizeVitrineNameKey(c.name) === normTarget ||
+            (slug && (c.slug || '').trim().toLowerCase() === slug)
+        );
+        if (matched?.id) return matched.id;
+      }
+    }
+
+    if (!slug) return null;
+
+    const createResp = await fetch(`${SUPABASE_REST_URL}/categories?on_conflict=name`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=representation',
+      },
+      body: JSON.stringify({
+        slug,
+        name: cleanName,
+        display_order: 99,
+      }),
+    });
+
+    if (createResp.ok) {
+      const inserted = (await createResp.json()) as Array<{ id?: string }>;
+      if (Array.isArray(inserted) && inserted[0]?.id) {
+        return inserted[0].id;
+      }
+    }
+  } catch (err) {
+    console.warn('[SyncSupabase] Erro ao resolver categoria na vitrine:', err);
+  }
+  return null;
+}
+
+async function findExistingSupabaseProductId(
+  sku: string,
+  name: string,
+  previousSku?: string | null,
+  previousName?: string | null
+): Promise<string | null> {
+  const sbAll = await fetchAllSupabaseProductsServer();
+  if (sbAll.length === 0) return null;
+
+  const cleanSku = (sku || '').trim();
+  const cleanPrevSku = (previousSku || '').trim();
+
+  if (cleanSku) {
+    const bySku = sbAll.find((sb) => sb.id === cleanSku);
+    if (bySku) return bySku.id;
+  }
+  if (cleanPrevSku) {
+    const byPrevSku = sbAll.find((sb) => sb.id === cleanPrevSku);
+    if (byPrevSku) return byPrevSku.id;
+  }
+
+  const normName = normalizeVitrineNameKey(name);
+  if (normName) {
+    const byName = sbAll.find((sb) => normalizeVitrineNameKey(sb.name) === normName);
+    if (byName) return byName.id;
+  }
+
+  const normPrevName = normalizeVitrineNameKey(previousName);
+  if (normPrevName) {
+    const byPrevName = sbAll.find((sb) => normalizeVitrineNameKey(sb.name) === normPrevName);
+    if (byPrevName) return byPrevName.id;
+  }
+
+  return null;
+}
+
+export async function upsertProductToSupabase(
+  input: SupabaseProductUpsertInput,
+  supabaseApiKey?: string
+): Promise<{ ok: boolean; productId?: string; error?: string }> {
+  const key = resolveSupabaseRestKey(supabaseApiKey);
+  const cleanSku = (input.sku || '').trim();
+  const cleanName = (input.name || '').trim();
+  if (!cleanSku || !cleanName) {
+    return { ok: false, error: 'SKU e nome são obrigatórios para publicar na vitrine.' };
+  }
+
+  try {
+    const existingId = await findExistingSupabaseProductId(
+      cleanSku,
+      cleanName,
+      input.previousSku,
+      input.previousName
+    );
+    const targetId = existingId || cleanSku;
+    const categoryId = await resolveSupabaseCategoryId(input.category, key);
+    const payload = buildSupabaseVitrineProductPayload(targetId, categoryId, input);
+
+    const upsertResp = await fetch(`${SUPABASE_REST_URL}/products?on_conflict=id`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (!upsertResp.ok) {
+      const errText = await upsertResp.text().catch(() => '');
+      return {
+        ok: false,
+        error: `Supabase retornou HTTP ${upsertResp.status}: ${errText || 'falha ao salvar produto'}`,
+      };
+    }
+
+    const imagesList = collectVitrineImageUrls(input.imageUrl, input.extraImages);
+    if (imagesList.length > 0) {
+      const delResp = await fetch(
+        `${SUPABASE_REST_URL}/product_images?product_id=eq.${encodeURIComponent(targetId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            Prefer: 'return=minimal',
+          },
+        }
+      );
+
+      if (!delResp.ok) {
+        const errText = await delResp.text().catch(() => '');
+        return {
+          ok: false,
+          error: `Erro ao atualizar fotos na vitrine (${delResp.status}): ${errText}`,
+        };
+      }
+
+      const imageRows = imagesList.map((url, idx) => ({
+        id: generateUuidV4Server(),
+        product_id: targetId,
+        image_url: url,
+        display_order: idx,
+        is_cover: idx === 0,
+      }));
+
+      const imgResp = await fetch(`${SUPABASE_REST_URL}/product_images`, {
+        method: 'POST',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify(imageRows),
+      });
+
+      if (!imgResp.ok) {
+        const errText = await imgResp.text().catch(() => '');
+        return {
+          ok: false,
+          error: `Erro ao enviar imagem na vitrine (${imgResp.status}): ${errText}`,
+        };
+      }
+    }
+
+    return { ok: true, productId: targetId };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Erro desconhecido ao sincronizar vitrine.',
+    };
+  }
+}
+
+export async function removeProductFromSupabase(
+  input: {
+    sku?: string | null;
+    name?: string | null;
+    previousSku?: string | null;
+    previousName?: string | null;
+  },
+  supabaseApiKey?: string
+): Promise<{ ok: boolean; removed: boolean; error?: string }> {
+  const key = resolveSupabaseRestKey(supabaseApiKey);
+  try {
+    const targetId = await findExistingSupabaseProductId(
+      input.sku || '',
+      input.name || '',
+      input.previousSku,
+      input.previousName
+    );
+    if (!targetId) {
+      return { ok: true, removed: false };
+    }
+
+    await fetch(
+      `${SUPABASE_REST_URL}/product_images?product_id=eq.${encodeURIComponent(targetId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          Prefer: 'return=minimal',
+        },
+      }
+    );
+
+    const delResp = await fetch(
+      `${SUPABASE_REST_URL}/products?id=eq.${encodeURIComponent(targetId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          Prefer: 'return=minimal',
+        },
+      }
+    );
+
+    if (!delResp.ok) {
+      const errText = await delResp.text().catch(() => '');
+      return {
+        ok: false,
+        removed: false,
+        error: `Falha ao remover da vitrine (${delResp.status}): ${errText}`,
+      };
+    }
+
+    return { ok: true, removed: true };
+  } catch (err) {
+    return {
+      ok: false,
+      removed: false,
+      error: err instanceof Error ? err.message : 'Erro ao remover produto da vitrine.',
+    };
+  }
 }
 
 export async function syncProductsStockToSupabase(
@@ -622,22 +906,22 @@ export async function syncProductsStockToSupabase(
   const deduped = new Map<string, SupabaseStockUpdateInput>();
   for (const item of updates) {
     const skuKey = (item.sku || '').trim();
-    const mapKey = skuKey || normalizeProductNameKey(item.name);
+    const mapKey = skuKey || normalizeVitrineNameKey(item.name);
     if (!mapKey) continue;
     deduped.set(mapKey, item);
   }
 
   const items = Array.from(deduped.values());
-  const needsNameLookup = items.some(
-    (it) => !(it.sku || '').trim().startsWith('prod-') && Boolean(it.inCatalog)
-  );
+  const needsLookup = items.some((it) => !(it.sku || '').trim().startsWith('prod-'));
 
+  let sbIdSet: Set<string> | null = null;
   let sbIdByName: Map<string, string> | null = null;
-  if (needsNameLookup) {
+  if (needsLookup) {
     const sbAll = await fetchAllSupabaseProductsServer();
+    sbIdSet = new Set(sbAll.map((sb) => sb.id));
     sbIdByName = new Map();
     for (const sb of sbAll) {
-      const norm = normalizeProductNameKey(sb.name);
+      const norm = normalizeVitrineNameKey(sb.name);
       if (norm && !sbIdByName.has(norm)) {
         sbIdByName.set(norm, sb.id);
       }
@@ -649,9 +933,13 @@ export async function syncProductsStockToSupabase(
 
   for (const item of items) {
     const sku = (item.sku || '').trim();
-    let targetId = sku.startsWith('prod-') ? sku : '';
-    if (!targetId && item.inCatalog && sbIdByName) {
-      targetId = sbIdByName.get(normalizeProductNameKey(item.name)) || '';
+    let targetId = '';
+    if (sku.startsWith('prod-')) {
+      targetId = sku;
+    } else if (sku && sbIdSet?.has(sku)) {
+      targetId = sku;
+    } else if (item.inCatalog && sbIdByName) {
+      targetId = sbIdByName.get(normalizeVitrineNameKey(item.name)) || '';
     }
     if (!targetId) {
       skipped += 1;
@@ -843,6 +1131,7 @@ export async function syncCatalogAndPdfProducts(supabaseApiKey?: string): Promis
   pdfOnlySynced: number;
   totalProducts: number;
   supabaseOutOfStockSynced: number;
+  pushedToSupabase: number;
 }> {
   const sbProducts = await fetchAllSupabaseProductsServer();
   const pdfByName = new Map(
@@ -1087,6 +1376,38 @@ export async function syncCatalogAndPdfProducts(supabaseApiKey?: string): Promis
     supabaseOutOfStockSynced = pushRes.updated;
   }
 
+  // Push any Cloud SQL products marked as inCatalog=true that do not yet exist in Supabase
+  const sbIds = new Set(sbProducts.map((sb) => sb.id));
+  const sbNames = new Set(sbProducts.map((sb) => normalizeVitrineNameKey(sb.name)));
+  const allLocalProducts = await db.select().from(products);
+  let pushedToSupabase = 0;
+  for (const localProd of allLocalProducts) {
+    if (!localProd.inCatalog) continue;
+    if (sbIds.has(localProd.sku) || sbNames.has(normalizeVitrineNameKey(localProd.name))) {
+      continue;
+    }
+    const upRes = await upsertProductToSupabase(
+      {
+        sku: localProd.sku,
+        name: localProd.name,
+        description: localProd.description,
+        category: localProd.category,
+        imageUrl: localProd.imageUrl,
+        extraImages: parseExtraImagesJsonServer(localProd.extraImages),
+        videoUrl: localProd.videoUrl,
+        installmentsText: localProd.installmentsText,
+        salePrice: Number(localProd.salePrice || 0),
+        stockQty: localProd.stockQty,
+        inCatalog: localProd.inCatalog,
+        active: localProd.active,
+      },
+      supabaseApiKey
+    );
+    if (upRes.ok) {
+      pushedToSupabase += 1;
+    }
+  }
+
   const [{ total }] = await db
     .select({ total: sql<number>`count(*)::int` })
     .from(products);
@@ -1096,6 +1417,7 @@ export async function syncCatalogAndPdfProducts(supabaseApiKey?: string): Promis
     pdfOnlySynced,
     totalProducts: Number(total || 0),
     supabaseOutOfStockSynced,
+    pushedToSupabase,
   };
 }
 
