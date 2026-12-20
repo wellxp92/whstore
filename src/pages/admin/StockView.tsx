@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownUp,
-  Calculator,
   Loader2,
   Pencil,
   Plus,
@@ -20,7 +19,6 @@ import {
 } from '../../components/admin/MotionPrimitives.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useAdminAutoRefresh } from '../../hooks/useAdminAutoRefresh.ts';
-import { calculateSuggestedPrice } from '../../lib/pricing.ts';
 import { fetchCategoriesFromSupabase } from '../../services/categories.ts';
 import { prepareOptimizedImageUrl, validateImageFile } from '../../services/mediaTools.ts';
 import { DEFAULT_STORE_CATEGORIES } from '../../services/storage.ts';
@@ -95,8 +93,6 @@ export function StockView() {
   const [warrantyCode, setWarrantyCode] = useState('');
   const [imageUrl, setImageUrl] = useState(PRESET_IMAGES[0].url);
   const [uploadingImage, setUploadingImage] = useState(false);
-  const [costPrice, setCostPrice] = useState('');
-  const [suggestedPrice, setSuggestedPrice] = useState('');
   const [salePrice, setSalePrice] = useState('');
   const [stockQty, setStockQty] = useState('1');
   const [minStock, setMinStock] = useState('1');
@@ -275,8 +271,6 @@ export function StockView() {
     setCustomStockCategoryMode(false);
     setWarrantyCode('');
     setImageUrl(PRESET_IMAGES[0].url);
-    setCostPrice('');
-    setSuggestedPrice('');
     setSalePrice('');
     setStockQty('1');
     setMinStock('1');
@@ -303,11 +297,6 @@ export function StockView() {
     );
     setWarrantyCode(p.warrantyCode || '');
     setImageUrl(p.imageUrl);
-    setCostPrice(String(p.costPrice));
-    const breakdown = calculateSuggestedPrice(p.costPrice);
-    setSuggestedPrice(
-      String(p.suggestedPrice > 0 ? p.suggestedPrice : breakdown.suggestedPrice)
-    );
     setSalePrice(String(p.salePrice));
     setStockQty(String(p.stockQty));
     setMinStock(String(p.minStock));
@@ -315,25 +304,6 @@ export function StockView() {
     setActive(p.active);
     setProductFormError(null);
     setProductModalOpen(true);
-  };
-
-  const pricingBreakdown = useMemo(
-    () => calculateSuggestedPrice(Number(costPrice || 0)),
-    [costPrice]
-  );
-
-  const handleCostChange = (rawCost: string) => {
-    setCostPrice(rawCost);
-    const numCost = Number(rawCost);
-    if (Number.isFinite(numCost) && numCost > 0) {
-      const calc = calculateSuggestedPrice(numCost);
-      setSuggestedPrice(calc.suggestedPrice.toFixed(2));
-      if (!editing && !salePrice) {
-        setSalePrice(calc.suggestedPrice.toFixed(2));
-      }
-    } else {
-      setSuggestedPrice('');
-    }
   };
 
   const handleLocalImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -368,8 +338,6 @@ export function StockView() {
     setSyncMessage(null);
     setSavingProduct(true);
     try {
-      const numericCost = Number(costPrice);
-      const calcSuggested = calculateSuggestedPrice(numericCost).suggestedPrice;
       const payload = {
         sku,
         name,
@@ -378,8 +346,6 @@ export function StockView() {
         stockCategory: stockCategory.trim() || category.trim(),
         warrantyCode,
         imageUrl,
-        costPrice: numericCost,
-        suggestedPrice: suggestedPrice ? Number(suggestedPrice) : calcSuggested,
         salePrice: Number(salePrice),
         minStock: Number(minStock),
         inCatalog,
@@ -401,7 +367,12 @@ export function StockView() {
             vitrineError?: string;
           }>('/api/admin/products', {
             method: 'POST',
-            body: JSON.stringify({ ...payload, stockQty: Number(stockQty) }),
+            body: JSON.stringify({
+              ...payload,
+              costPrice: 0,
+              suggestedPrice: 0,
+              stockQty: Number(stockQty),
+            }),
           });
       setProductModalOpen(false);
       await loadData();
@@ -441,11 +412,6 @@ export function StockView() {
       setSavingProduct(false);
     }
   };
-
-  const previewCost = Number(costPrice || 0);
-  const previewSale = Number(salePrice || 0);
-  const previewMargin =
-    previewSale > 0 ? (((previewSale - previewCost) / previewSale) * 100).toFixed(1) : '0.0';
 
   const totalUnits = products.reduce((acc, p) => acc + p.stockQty, 0);
   const totalCostValuation = products.reduce((acc, p) => acc + p.stockQty * p.costPrice, 0);
@@ -1263,55 +1229,23 @@ export function StockView() {
             />
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-zinc-700">Preço Custo (R$) *</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                required
-                value={costPrice}
-                onChange={(e) => handleCostChange(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono border border-zinc-200 rounded-lg"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-medium text-zinc-700">Sugerido (R$)</label>
-                {pricingBreakdown.suggestedPrice > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSalePrice(pricingBreakdown.suggestedPrice.toFixed(2))}
-                    className="text-[10px] font-semibold text-amber-700 hover:underline cursor-pointer"
-                  >
-                    Usar no final
-                  </button>
-                )}
-              </div>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                readOnly
-                value={suggestedPrice}
-                placeholder="Automático"
-                className="w-full px-3 py-2 text-sm font-mono bg-zinc-50 text-zinc-700 border border-zinc-200 rounded-lg"
-              />
-            </div>
-
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1">
               <label className="block text-xs font-medium text-zinc-700">Preço Final (R$) *</label>
               <input
                 type="number"
+                inputMode="decimal"
                 step="0.01"
                 min="0"
                 required
                 value={salePrice}
                 onChange={(e) => setSalePrice(e.target.value)}
+                placeholder="0,00"
                 className="w-full px-3 py-2 text-sm font-mono border border-zinc-200 rounded-lg focus:border-zinc-950"
               />
+              <p className="text-[11px] text-zinc-500">
+                Custo, sugerido, margem bruta e lucro líquido ficam na aba <strong>Precificação</strong>.
+              </p>
             </div>
 
             {!editing ? (
@@ -1319,6 +1253,7 @@ export function StockView() {
                 <label className="block text-xs font-medium text-zinc-700">Estoque Inicial</label>
                 <input
                   type="number"
+                  inputMode="numeric"
                   min="0"
                   value={stockQty}
                   onChange={(e) => setStockQty(e.target.value)}
@@ -1330,6 +1265,7 @@ export function StockView() {
                 <label className="block text-xs font-medium text-zinc-700">Estoque Mínimo</label>
                 <input
                   type="number"
+                  inputMode="numeric"
                   min="0"
                   value={minStock}
                   onChange={(e) => setMinStock(e.target.value)}
@@ -1339,42 +1275,23 @@ export function StockView() {
             )}
           </div>
 
-          {pricingBreakdown.suggestedPrice > 0 && (
-            <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200/80 text-[11px] text-zinc-700 flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-medium text-zinc-900">
-                <Calculator className="h-3.5 w-3.5 text-amber-700" />
-                Regra Sugerida: (Custo {formatBRL(pricingBreakdown.costPrice)} + R$ 10,00 op.) × 1,35 ÷ (1 - 5,1% taxa)
-              </span>
-              <span className="font-mono font-semibold text-zinc-950">
-                Sugerido: {formatBRL(pricingBreakdown.suggestedPrice)} (taxa est. {formatBRL(pricingBreakdown.feeAmount)})
-              </span>
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg bg-zinc-50 border border-zinc-200 text-xs">
-            <span className="text-zinc-600">
-              Margem bruta:{' '}
-              <strong className="font-mono text-emerald-700">{previewMargin}%</strong> (
-              {formatBRL(previewSale - previewCost)})
-            </span>
-            <div className="flex items-center gap-4">
-              <label className="flex items-center gap-2 font-medium text-zinc-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={inCatalog}
-                  onChange={(e) => setInCatalog(e.target.checked)}
-                />
-                Exibir na Vitrine (Catálogo Público)
-              </label>
-              <label className="flex items-center gap-2 font-medium text-zinc-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={active}
-                  onChange={(e) => setActive(e.target.checked)}
-                />
-                Ativo
-              </label>
-            </div>
+          <div className="flex flex-wrap items-center justify-end gap-4 p-3.5 rounded-lg bg-zinc-50 border border-zinc-200 text-xs">
+            <label className="flex items-center gap-2 font-medium text-zinc-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={inCatalog}
+                onChange={(e) => setInCatalog(e.target.checked)}
+              />
+              Exibir na Vitrine (Catálogo Público)
+            </label>
+            <label className="flex items-center gap-2 font-medium text-zinc-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={active}
+                onChange={(e) => setActive(e.target.checked)}
+              />
+              Ativo
+            </label>
           </div>
 
           <div className="flex items-center justify-between pt-2">

@@ -5,6 +5,7 @@ import {
   CREDIT_CARD_INSTALLMENT_RATES,
   buildMonthlyInvestmentForecast,
   calculateCardFee,
+  calculateProductPricingMetrics,
   calculateSuggestedPrice,
   formatCreditCardMethod,
   formatInstallmentsPeriod,
@@ -89,6 +90,32 @@ test('calculateSuggestedPrice handles zero and negative costs safely', () => {
   assert.equal(calculateSuggestedPrice(0).suggestedPrice, 0);
   assert.equal(calculateSuggestedPrice(-40).suggestedPrice, 0);
   assert.equal(calculateSuggestedPrice(Number.NaN).suggestedPrice, 0);
+});
+
+test('calculateProductPricingMetrics computes gross margin, fee, operational cost, and net profit accurately', () => {
+  const full = calculateProductPricingMetrics(100, 156.48);
+  assert.equal(full.suggestedPrice, 156.48);
+  assert.equal(full.feeAmount, 7.98);
+  assert.equal(full.operationalCost, 10);
+  assert.equal(full.grossProfit, 56.48);
+  assert.equal(full.grossMarginPercent, 36.1);
+  assert.equal(full.netProfit, 38.5);
+  assert.equal(full.netMarginPercent, 24.6);
+
+  const zeroSale = calculateProductPricingMetrics(100, 0);
+  assert.equal(zeroSale.suggestedPrice, 156.48);
+  assert.equal(zeroSale.feeAmount, 0);
+  assert.equal(zeroSale.grossProfit, 0);
+  assert.equal(zeroSale.grossMarginPercent, 0);
+  assert.equal(zeroSale.netProfit, 0);
+  assert.equal(zeroSale.netMarginPercent, 0);
+
+  const zeroCost = calculateProductPricingMetrics(0, 100);
+  assert.equal(zeroCost.operationalCost, 0);
+  assert.equal(zeroCost.feeAmount, 5.1);
+  assert.equal(zeroCost.grossProfit, 100);
+  assert.equal(zeroCost.grossMarginPercent, 100);
+  assert.equal(zeroCost.netProfit, 94.9);
 });
 
 test('calculateCardFee applies exact 1x-10x credit card rates and matches R$ 280 in 2x -> R$ 265,69 net', () => {

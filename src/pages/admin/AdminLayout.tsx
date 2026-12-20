@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode, Suspense, lazy, useEffect, u
 import {
   BarChart3,
   Boxes,
+  Calculator,
   DollarSign,
   ExternalLink,
   LayoutDashboard,
@@ -54,6 +55,9 @@ const CatalogAdminView = lazy(() =>
 const CustomersView = lazy(() =>
   import('./CustomersView.tsx').then((m) => ({ default: m.CustomersView }))
 );
+const PricingView = lazy(() =>
+  import('./PricingView.tsx').then((m) => ({ default: m.PricingView }))
+);
 const FinancialView = lazy(() =>
   import('./FinancialView.tsx').then((m) => ({ default: m.FinancialView }))
 );
@@ -70,6 +74,7 @@ type AdminTab =
   | 'stock'
   | 'catalog'
   | 'customers'
+  | 'pricing'
   | 'financial'
   | 'reports'
   | 'settings';
@@ -195,6 +200,7 @@ export function AdminLayout({ onBackToCatalog }: AdminLayoutProps) {
     { id: 'stock', label: 'Estoque & Produtos', icon: Boxes },
     { id: 'catalog', label: 'Vitrine (Catálogo)', icon: Sparkles },
     { id: 'customers', label: 'Clientes', icon: Users },
+    { id: 'pricing', label: 'Precificação', icon: Calculator },
     {
       id: 'financial',
       label: 'Financeiro & Invest.',
@@ -469,6 +475,7 @@ export function AdminLayout({ onBackToCatalog }: AdminLayoutProps) {
                   {activeTab === 'stock' && <StockView />}
                   {activeTab === 'catalog' && <CatalogAdminView />}
                   {activeTab === 'customers' && <CustomersView />}
+                  {activeTab === 'pricing' && <PricingView />}
                   {activeTab === 'financial' && canAccessFinance && <FinancialView />}
                   {activeTab === 'reports' && canAccessFinance && <ReportsView />}
                   {activeTab === 'settings' && <SettingsView />}

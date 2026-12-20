@@ -2209,6 +2209,65 @@ app.post('/api/admin/products/upsert-by-sku', requireAuth, requireRole(['admin',
   }
 });
 
+app.post('/api/admin/products/hide-from-catalog', requireAuth, requireRole(['admin', 'gerente', 'operador']), async (req: AuthRequest, res) => {
+  try {
+    const { sku, name } = req.body as { sku?: string; name?: string };
+    const cleanSku = String(sku || '').trim();
+    const cleanName = String(name || '').trim();
+    if (!cleanSku && !cleanName) {
+      return res.status(400).json({ error: 'SKU ou nome do produto é obrigatório.' });
+    }
+
+    let target: (typeof products.$inferSelect) | undefined;
+    if (cleanSku) {
+      const [bySku] = await db.select().from(products).where(eq(products.sku, cleanSku)).limit(1);
+      target = bySku;
+    }
+    if (!target && cleanName) {
+      const allRows = await db.select().from(products);
+      const normTarget = cleanName
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ');
+      target = allRows.find(
+        (r) =>
+          r.name
+            .trim()
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\s+/g, ' ') === normTarget
+      );
+    }
+
+    await syncVitrineProductRemove({ sku: cleanSku, name: cleanName });
+
+    if (!target) {
+      return res.json({ hidden: true, stockPreserved: true, foundInStock: false });
+    }
+
+    const [updated] = await db
+      .update(products)
+      .set({
+        inCatalog: false,
+        updatedAt: new Date(),
+      })
+      .where(eq(products.id, target.id))
+      .returning();
+
+    res.json({
+      hidden: true,
+      stockPreserved: true,
+      foundInStock: true,
+      product: serializeProduct(updated),
+    });
+  } catch (error) {
+    console.error('Failed to hide product from catalog:', error);
+    res.status(500).json({ error: 'Erro ao ocultar produto da vitrine.' });
+  }
+});
+
 app.post('/api/admin/products', requireAuth, requireRole(['admin', 'gerente', 'operador']), async (req: AuthRequest, res) => {
   try {
     const {

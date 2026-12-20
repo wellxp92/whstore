@@ -50,6 +50,67 @@ export function calculateSuggestedPrice(costPriceRaw: number): SuggestedPriceBre
   };
 }
 
+export interface ProductPricingMetrics {
+  costPrice: number;
+  suggestedPrice: number;
+  salePrice: number;
+  operationalCost: number;
+  feeAmount: number;
+  grossProfit: number;
+  grossMarginPercent: number;
+  netProfit: number;
+  netMarginPercent: number;
+}
+
+/**
+ * Computes gross margin and net profit for a product using the store's pricing rule:
+ * - Taxa estimada: 5,1% sobre o preço final
+ * - Custo operacional: R$ 10,00 (aplicado quando o custo da peça > 0)
+ * - Lucro Líquido: Preço Final - Taxa (5,1%) - Custo - R$ 10,00 operacional
+ * - Margem Bruta (%): ((Preço Final - Custo) / Preço Final) * 100
+ */
+export function calculateProductPricingMetrics(
+  costPriceRaw: number,
+  salePriceRaw: number
+): ProductPricingMetrics {
+  const cost = Number.isFinite(costPriceRaw) && costPriceRaw > 0 ? Number(costPriceRaw.toFixed(2)) : 0;
+  const sale = Number.isFinite(salePriceRaw) && salePriceRaw > 0 ? Number(salePriceRaw.toFixed(2)) : 0;
+  const suggested = calculateSuggestedPrice(cost).suggestedPrice;
+
+  if (sale <= 0) {
+    return {
+      costPrice: cost,
+      suggestedPrice: suggested,
+      salePrice: 0,
+      operationalCost: cost > 0 ? OPERATIONAL_COST_BRL : 0,
+      feeAmount: 0,
+      grossProfit: 0,
+      grossMarginPercent: 0,
+      netProfit: 0,
+      netMarginPercent: 0,
+    };
+  }
+
+  const operationalCost = cost > 0 ? OPERATIONAL_COST_BRL : 0;
+  const feeAmount = Number((sale * PAYMENT_FEE_RATE).toFixed(2));
+  const grossProfit = Number((sale - cost).toFixed(2));
+  const grossMarginPercent = Number(((grossProfit / sale) * 100).toFixed(1));
+  const netProfit = Number((sale - feeAmount - cost - operationalCost).toFixed(2));
+  const netMarginPercent = Number(((netProfit / sale) * 100).toFixed(1));
+
+  return {
+    costPrice: cost,
+    suggestedPrice: suggested,
+    salePrice: sale,
+    operationalCost,
+    feeAmount,
+    grossProfit,
+    grossMarginPercent,
+    netProfit,
+    netMarginPercent,
+  };
+}
+
 export const CREDIT_CARD_INSTALLMENT_RATES: Record<number, number> = {
   1: 3.11,
   2: 5.11,

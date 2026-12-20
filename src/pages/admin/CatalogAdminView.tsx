@@ -362,14 +362,38 @@ export function CatalogAdminView() {
     const target = productToDelete;
     setProductToDelete(null);
 
-    const nextList = products.filter((p) => p.id !== target.id);
-    setProducts(nextList);
-    persistLocalCatalog(nextList);
-
     setSaving(true);
     try {
-      await deleteProductFromSupabase(target.id);
-      showStatus('success', `"${target.name}" removido da vitrine.`);
+      const sbRes = await deleteProductFromSupabase(target.id);
+      if (!sbRes.ok) {
+        showStatus('error', `Erro ao remover da vitrine: ${sbRes.error || 'falha no Supabase'}`);
+        return;
+      }
+
+      const nextList = products.filter((p) => p.id !== target.id);
+      setProducts(nextList);
+      persistLocalCatalog(nextList);
+
+      let keptInStock = false;
+      try {
+        const hideRes = await apiFetch<{ foundInStock?: boolean }>(
+          '/api/admin/products/hide-from-catalog',
+          {
+            method: 'POST',
+            body: JSON.stringify({ sku: target.id, name: target.name }),
+          }
+        );
+        keptInStock = Boolean(hideRes?.foundInStock);
+      } catch {
+        // Storefront removal already succeeded; stock record stays untouched
+      }
+
+      showStatus(
+        'success',
+        keptInStock
+          ? `"${target.name}" ocultado da vitrine pública, mas continua salvo no seu estoque.`
+          : `"${target.name}" removido da vitrine pública. Seu estoque não foi alterado.`
+      );
     } finally {
       setSaving(false);
     }
@@ -1408,8 +1432,10 @@ export function CatalogAdminView() {
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-base font-semibold text-zinc-950">Remover da Vitrine?</h3>
-            <p className="text-xs text-zinc-600">
-              Tem certeza que deseja excluir <strong>{productToDelete.name}</strong> do catálogo público Supabase?
+            <p className="text-xs text-zinc-600 leading-relaxed">
+              <strong>{productToDelete.name}</strong> deixará de aparecer para os clientes no catálogo
+              público, mas <strong>continuará salvo normalmente no seu Estoque</strong> (você pode
+              republicar quando quiser).
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -1424,7 +1450,7 @@ export function CatalogAdminView() {
                 onClick={handleConfirmDelete}
                 className="px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
               >
-                Excluir Produto
+                Remover da Vitrine
               </button>
             </div>
           </div>
